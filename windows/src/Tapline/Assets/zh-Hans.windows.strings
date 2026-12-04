@@ -166,3 +166,14 @@
 "desk or stand" = "桌面或支架";
 "far wall" = "远处墙面";
 "side wall, floor or ceiling" = "侧墙、地板或天花板";
+
+"Room recordings and measurements are saved on this PC for each output." = "房间测量及录音按输出设备保存在这台电脑上。";
+"Open Recordings Folder" = "打开录音文件夹";
+"Loading saved room measurements…" = "正在读取已保存的房间测量…";
+"Could not read %d saved room measurements." = "无法读取 %d 条已保存的房间测量。";
+"Could not open the room recording history." = "无法打开房间录音记录。";
+"Could not save the room recording. This measurement is available for this session." = "无法保存房间录音。此次测量在本次运行期间仍可使用。";
+"Some room recordings could not be deleted." = "部分房间录音无法删除。";
+"Delete room measurements?" = "删除房间测量？";
+"This deletes the listed measurements and their recordings from this PC." = "这会从本机删除列表中的测量及录音。";
+"Delete recording and measurement" = "删除录音及测量";

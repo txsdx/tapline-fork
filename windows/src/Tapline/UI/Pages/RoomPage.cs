@@ -81,11 +81,13 @@ sealed partial class RoomPage : PageBase
         }), () => SurroundLayout != null);
         Content = Ui.Page(Ui.VStack(16,
             Intro(),
+            RecordingHistory(),
             MicrophoneCard(),
             stereo,
             surround), 980);
         CheckFit();
         speakerCards?.CheckFit();
+        _ = room.LoadHistory();
     }
 
     internal AudioDevice? Input => Model.Devices.Inputs.FirstOrDefault(d => d.Id == inputUid) ?? Model.Devices.DefaultInput;
@@ -163,12 +165,27 @@ sealed partial class RoomPage : PageBase
 
     protected override void OnModelChanged()
     {
+        room.RefreshOutput();
         var stereo = CheckFit();
         var speakers = speakerCards?.CheckFit() == true;
         if (stereo || speakers) Scope.Refresh();
     }
 
     protected override void OnDeactivated() => speakerCards?.Stop();
+
+    private FrameworkElement RecordingHistory()
+    {
+        var status = Scope.Text(() => room.IsLoadingHistory ? L.T("Loading saved room measurements…") : room.HistoryMessage ?? "",
+            12, null, Theme.Secondary, wrap: true);
+        return Visible(Scope, Ui.VStack(6,
+            Ui.HStack(10, Ui.Caption(L.T("Room recordings and measurements are saved on this PC for each output.")).Filling(),
+                Ui.Button(L.T("Open Recordings Folder"), room.OpenHistoryFolder, small: true)),
+            Visible(Scope, status, () => room.IsLoadingHistory || room.HistoryMessage != null)), () => !Snapshot.IsActive);
+    }
+
+    internal static bool ConfirmDeleteRecordings() =>
+        Ui.Confirm(L.T("Delete room measurements?"), L.T("This deletes the listed measurements and their recordings from this PC."), L.T("Delete"));
+
 
     internal void Save<T>(string key, T value) => Model.Prefs.Set(key, value);
 
@@ -325,12 +342,10 @@ sealed partial class RoomPage : PageBase
             a.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (spinner.IsIndeterminate != on) spinner.IsIndeterminate = on;
         });
-        var clear = Visible(Scope, Ui.Button(L.T("Clear"), () =>
+        var clear = Visible(Scope, Scope.Bind(Ui.Button(L.T("Clear"), () =>
         {
-            room.ClearMeasurements();
-            fits = null;
-            Update();
-        }), () => room.Measurements.Count > 0);
+            if (ConfirmDeleteRecordings()) _ = room.ClearMeasurements();
+        }), button => button.IsEnabled = !room.IsBusy), () => room.Measurements.Count > 0);
 
         var liveMeter = new MeterBar { Horizontal = true, Height = 8, VerticalAlignment = VerticalAlignment.Center };
         Scope.Bind(liveMeter, m => m.Set((float)Math.Pow(10, room.InputPeakDb / 20), (float)Math.Pow(10, room.InputRmsDb / 20), 0));
@@ -355,7 +370,7 @@ sealed partial class RoomPage : PageBase
         var guide = PositionGuide(Scope, () => room.MeasuredPositions, () => room.NextPosition);
 
         // Rebuilt when the measurements change, and when a fit marks one as unlike the others.
-        var rows = Visible(Scope, Scope.Dynamic(() => string.Join(",", room.Measurements.Select(m => m.Id)) + "|" + string.Join(",", fits?.Outliers ?? []), _ =>
+        var rows = Visible(Scope, Scope.Dynamic(() => string.Join(",", room.Measurements.Select(m => m.Id)) + "|" + string.Join(",", fits?.Outliers ?? []), inner =>
         {
             if (room.Measurements.Count == 0) return null;
             var list = Ui.VStack(4);
@@ -367,12 +382,13 @@ sealed partial class RoomPage : PageBase
                 list.Children.Add(Ui.HStack(10,
                     Tabular(Ui.Text("#" + (index + 1).ToString(CultureInfo.InvariantCulture), 13, null, Theme.Secondary)),
                     Ui.Text(RoomAudio.Title(m.Speakers)),
-                    Ui.Text(m.Date.ToString("t", CultureInfo.CurrentCulture), 13, null, Theme.Secondary),
+                    Ui.Text(m.Date.ToString("g", CultureInfo.CurrentCulture), 13, null, Theme.Secondary),
                     QualityBadge(m.Quality, fits?.Outliers.Contains(id) == true),
                     Tabular(Ui.Text(L.F("SNR %.0f dB · peak %.0f dB", m.SnrDb, m.PeakDb), 11.5, null, warn ? Theme.Warning : Theme.Secondary)),
                     m.ArrivalDifference is { } dt ? Tabular(Ui.Text(L.F("R − L %+.2f ms", dt * 1000), 11.5, null, Theme.Secondary)) : null,
                     Ui.Spacer(),
-                    Ui.IconButton(Glyphs.Delete, () => room.Remove(id), size: 12)));
+                    inner.Bind(Ui.IconButton(Glyphs.Delete, () => _ = room.Remove(id), L.T("Delete recording and measurement"), size: 12),
+                        button => button.IsEnabled = !room.IsBusy)));
             }
             return list;
         }), () => room.Measurements.Count > 0);
@@ -865,13 +881,13 @@ sealed partial class RoomPage : PageBase
     private sealed record Overlay(double[][] Positions, double[] Low, double[] High);
 
     private sealed record FitKey(string Measurements, double CorrectBelow, double MaxBoost, double Tilt, double Bass,
-                                 int Filters, Hardware Hardware, bool Separate, bool Calibrated);
+                                 int Filters, Hardware Hardware, bool Separate);
 
     /// Starts a refit when anything the fit depends on changed (like `.task(id: fitKey)`). Returns whether it did.
     private bool CheckFit()
     {
         var key = new FitKey(string.Join(",", room.Measurements.Select(m => m.Id)), Math.Round(correctBelow, MidpointRounding.AwayFromZero),
-                             maxBoost, tilt, bass, filterCount, hardware, separate, room.Calibration != null);
+                             maxBoost, tilt, bass, filterCount, hardware, separate);
         if (key == lastKey) return false;
         lastKey = key;
         _ = Refit();
@@ -918,7 +934,7 @@ sealed partial class RoomPage : PageBase
         var polarity = room.OppositePolarity;
         var positions = room.Measurements.Count;
         var snr = room.WorstSnrDb;
-        var calibrated = room.Calibration != null;
+        var calibrated = room.Measurements.All(m => m.Source?.Calibration != null);
         var ids = room.Measurements.Select(m => m.Id).ToArray();
         var responses = room.Measurements.Select(m => m.Response).ToList();
         var lefts = room.Measurements.Select(m => m.LeftResponse).OfType<FrequencyResponse>().ToList();

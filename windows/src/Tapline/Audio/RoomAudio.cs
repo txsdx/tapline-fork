@@ -10,19 +10,7 @@ using Tapline.UI;
 
 namespace Tapline.Audio;
 
-/// Which speakers a room measurement plays on.
-enum RoomSpeakers
-{
-    /// Each speaker on its own in one run, plus timing chirps.
-    Stereo,
-    Both,
-    Left,
-    Right,
-}
-
 enum RoomPhase { Idle, CheckingLevel, Measuring, Analyzing, Identifying }
-
-enum MeasurementQuality { Good, Fair, Noisy, Clipped }
 
 /// A failure with a message for the user.
 sealed class RoomAudioException(string message, bool microphoneBlocked = false) : Exception(message)
@@ -42,70 +30,8 @@ sealed class RoomAudioException(string message, bool microphoneBlocked = false) 
 /// effects or speaker corrections, and every signal comes out of the channel it was played on.
 ///
 /// Lives on the UI thread; `Changed` fires there.
-sealed class RoomAudio(AppModel model)
+sealed partial class RoomAudio(AppModel model)
 {
-    public sealed class Measurement
-    {
-        public Guid Id { get; } = Guid.NewGuid();
-        public DateTime Date { get; } = DateTime.Now;
-        public required RoomSpeakers Speakers { get; init; }
-        public string? OutputId { get; init; }
-        /// Both speakers (for a stereo run: the power average of the two).
-        public required FrequencyResponse Response { get; init; }
-        public FrequencyResponse? Left { get; init; }
-        public FrequencyResponse? Right { get; init; }
-        public RoomImpulse? Impulse { get; init; }
-        public RoomImpulse? LeftImpulse { get; init; }
-        public RoomImpulse? RightImpulse { get; init; }
-        /// Right arrival minus left arrival, seconds (stereo runs).
-        public double? ArrivalDifference { get; init; }
-        public bool? OppositePolarity { get; init; }
-        public required double PeakDb { get; init; }
-        public required double SnrDb { get; init; }
-        /// The suggested microphone position it was taken at (0 … `PositionCount` - 1),
-        /// null once all of them were measured.
-        public int? Position { get; init; }
-
-        public FrequencyResponse? LeftResponse => Left ?? (Speakers == RoomSpeakers.Left ? Response : null);
-        public FrequencyResponse? RightResponse => Right ?? (Speakers == RoomSpeakers.Right ? Response : null);
-
-        /// Clipped and noisy measurements are worth repeating.
-        public MeasurementQuality Quality =>
-            PeakDb > -1 ? MeasurementQuality.Clipped
-            : SnrDb < 20 ? MeasurementQuality.Noisy
-            : SnrDb < 30 ? MeasurementQuality.Fair
-            : MeasurementQuality.Good;
-    }
-
-    /// One multichannel run at one microphone position: every speaker of the layout in turn.
-    public sealed class SpeakerRun
-    {
-        public Guid Id { get; } = Guid.NewGuid();
-        public DateTime Date { get; init; } = DateTime.Now;
-        /// The layout it was measured on; runs on another layout are not averaged.
-        public required SpeakerLayout Layout { get; init; }
-        /// The speakers measured, in channel order (responses with the microphone calibration applied).
-        public required IReadOnlyList<MeasuredSpeaker> Speakers { get; init; }
-        public required double PeakDb { get; init; }
-        /// The suggested microphone position it was taken at (0 … `PositionCount` - 1),
-        /// null once all of them were measured.
-        public int? Position { get; init; }
-
-        /// The worst speaker's signal to noise.
-        public double SnrDb => Speakers.Count == 0 ? 0 : Speakers.Min(s => s.SnrDb);
-
-        public MeasurementQuality Quality =>
-            PeakDb > -1 ? MeasurementQuality.Clipped
-            : SnrDb < 20 ? MeasurementQuality.Noisy
-            : SnrDb < 30 ? MeasurementQuality.Fair
-            : MeasurementQuality.Good;
-    }
-
-    /// One speaker of a multichannel run. `Arrival`: after the front left's, seconds (null: no timing
-    /// chirp found); `OppositePolarity`: against the front left (null: unclear, always for LFE channels).
-    public sealed record MeasuredSpeaker(int Channel, SpeakerPosition Position, FrequencyResponse Response, double? Arrival, bool? OppositePolarity,
-                                         double SnrDb);
-
     /// One speaker over every run of a layout: the power average of its responses (and each run's, for
     /// the spread between positions), its mean arrival, opposite polarity if any run heard it (null if
     /// none could tell), the worst signal to noise.
@@ -121,8 +47,8 @@ sealed class RoomAudio(AppModel model)
     private const double Tail = 1.5;
     private const string MicrophoneSettingsUri = "ms-settings:privacy-microphone";
 
-    private readonly List<Measurement> measurements = [];
-    private readonly List<SpeakerRun> speakerRuns = [];
+    private readonly List<RoomMeasurement> measurements = [];
+    private readonly List<RoomSpeakerRun> speakerRuns = [];
     private double runPeakDb = -120;
     // The multichannel run in progress: its layout, and a plan of it at a low rate for its timing.
     private SpeakerLayout? measuringLayout;
@@ -137,7 +63,7 @@ sealed class RoomAudio(AppModel model)
     public double ElapsedSeconds { get; private set; }
     public double RunSeconds { get; private set; }
     private RoomSpeakers measuringSpeakers = RoomSpeakers.Stereo;
-    public IReadOnlyList<Measurement> Measurements => measurements;
+    public IReadOnlyList<RoomMeasurement> Measurements => MeasurementsFor(model.CurrentDeviceId);
     /// The output channel speaker identification plays on, null when it does not.
     public int? IdentifyingChannel { get; private set; }
     /// Live microphone level during a level check or measurement, dBFS.
@@ -149,7 +75,7 @@ sealed class RoomAudio(AppModel model)
     /// The last run got no microphone signal, probably because of Windows' privacy settings.
     public bool MicrophoneBlocked { get; set; }
 
-    public bool IsBusy => Phase != RoomPhase.Idle;
+    public bool IsBusy => Phase != RoomPhase.Idle || IsLoadingHistory || deletingRecordings;
 
     public int SecondsLeft => (int)Math.Ceiling(Math.Max(0, RunSeconds - ElapsedSeconds));
 
@@ -233,18 +159,16 @@ sealed class RoomAudio(AppModel model)
     public const int PositionCount = 5;
 
     public IReadOnlySet<int> MeasuredPositions =>
-        measurements.Where(m => m.Position.HasValue).Select(m => m.Position!.Value).ToHashSet();
+        Measurements.Where(m => m.Position.HasValue).Select(m => m.Position!.Value).ToHashSet();
 
-    /// The first suggested position not measured yet.
-    public int? NextPosition
+    public int? NextPosition => FirstUnmeasured(Measurements.Select(m => m.Position));
+
+    private static int? FirstUnmeasured(IEnumerable<int?> positions)
     {
-        get
-        {
-            var taken = MeasuredPositions;
-            for (var i = 0; i < PositionCount; i++)
-                if (!taken.Contains(i)) return i;
-            return null;
-        }
+        var taken = positions.ToHashSet();
+        for (int i = 0; i < PositionCount; i++)
+            if (!taken.Contains(i)) return i;
+        return null;
     }
 
     public FrequencyResponse? AveragedResponse { get; private set; }
@@ -256,7 +180,7 @@ sealed class RoomAudio(AppModel model)
     {
         get
         {
-            var values = measurements.Where(m => m.ArrivalDifference.HasValue).Select(m => m.ArrivalDifference!.Value).ToList();
+            var values = Measurements.Where(m => m.ArrivalDifference.HasValue).Select(m => m.ArrivalDifference!.Value).ToList();
             return values.Count == 0 ? null : values.Average();
         }
     }
@@ -266,43 +190,27 @@ sealed class RoomAudio(AppModel model)
     {
         get
         {
-            var values = measurements.Where(m => m.OppositePolarity.HasValue).Select(m => m.OppositePolarity!.Value).ToList();
+            var values = Measurements.Where(m => m.OppositePolarity.HasValue).Select(m => m.OppositePolarity!.Value).ToList();
             return values.Count == 0 ? null : values.Contains(true);
         }
     }
 
-    public double WorstSnrDb => measurements.Count == 0 ? 0 : measurements.Min(m => m.SnrDb);
+    public double WorstSnrDb => Measurements.Select(m => m.SnrDb).DefaultIfEmpty(0).Min();
 
     // MARK: - Multichannel runs, positions and averages
 
-    /// Every multichannel run, of any layout.
-    public IReadOnlyList<SpeakerRun> AllSpeakerRuns => speakerRuns;
+    private IReadOnlyList<RoomMeasurement> MeasurementsFor(string outputId) =>
+        [.. measurements.Where(m => m.Source?.OutputId == outputId || Snapshot.UsesDemoData)];
 
-    public IReadOnlyList<SpeakerRun> SpeakerRuns(SpeakerLayout layout) => [.. speakerRuns.Where(r => r.Layout.Equals(layout))];
+    private IReadOnlyList<RoomSpeakerRun> SpeakerRunsFor(SpeakerLayout layout, string outputId) =>
+        [.. speakerRuns.Where(r => r.Layout.Equals(layout) && (r.Source?.OutputId == outputId || Snapshot.UsesDemoData))];
 
-    public void RemoveSpeakerRun(Guid id)
-    {
-        speakerRuns.RemoveAll(r => r.Id == id);
-        Changed?.Invoke();
-    }
-
-    public void ClearSpeakerRuns(SpeakerLayout layout)
-    {
-        speakerRuns.RemoveAll(r => r.Layout.Equals(layout));
-        Changed?.Invoke();
-    }
+    public IReadOnlyList<RoomSpeakerRun> SpeakerRuns(SpeakerLayout layout) => SpeakerRunsFor(layout, model.CurrentDeviceId);
 
     public IReadOnlySet<int> MeasuredSpeakerPositions(SpeakerLayout layout) =>
         SpeakerRuns(layout).Where(r => r.Position.HasValue).Select(r => r.Position!.Value).ToHashSet();
 
-    /// The first suggested position without a run of `layout` yet.
-    public int? NextSpeakerPosition(SpeakerLayout layout)
-    {
-        var taken = MeasuredSpeakerPositions(layout);
-        for (var i = 0; i < PositionCount; i++)
-            if (!taken.Contains(i)) return i;
-        return null;
-    }
+    public int? NextSpeakerPosition(SpeakerLayout layout) => FirstUnmeasured(SpeakerRuns(layout).Select(r => r.Position));
 
     /// Every measured speaker of `layout`, in channel order.
     public IReadOnlyList<SpeakerAverage> SpeakerAverages(SpeakerLayout layout)
@@ -369,29 +277,19 @@ sealed class RoomAudio(AppModel model)
         Changed?.Invoke();
     }
 
-    public void Remove(Guid id)
+    public void RefreshOutput()
     {
-        measurements.RemoveAll(m => m.Id == id);
-        MeasurementsChanged();
+        if (averagedOutputId != model.CurrentDeviceId) MeasurementsChanged();
     }
 
-    public void ClearMeasurements()
-    {
-        measurements.Clear();
-        MeasurementsChanged();
-    }
-
-    private void Add(Measurement m)
-    {
-        measurements.Add(m);
-        MeasurementsChanged();
-    }
-
+    private string? averagedOutputId;
     private void MeasurementsChanged()
     {
-        AveragedResponse = RoomResponse.Average(measurements.Select(m => m.Response).ToList());
-        AveragedLeft = RoomResponse.Average(measurements.Select(m => m.LeftResponse).OfType<FrequencyResponse>().ToList());
-        AveragedRight = RoomResponse.Average(measurements.Select(m => m.RightResponse).OfType<FrequencyResponse>().ToList());
+        averagedOutputId = model.CurrentDeviceId;
+        var current = Measurements;
+        AveragedResponse = RoomResponse.Average(current.Select(m => m.Response).ToList());
+        AveragedLeft = RoomResponse.Average(current.Select(m => m.LeftResponse).OfType<FrequencyResponse>().ToList());
+        AveragedRight = RoomResponse.Average(current.Select(m => m.RightResponse).OfType<FrequencyResponse>().ToList());
         Changed?.Invoke();
     }
 
@@ -449,7 +347,7 @@ sealed class RoomAudio(AppModel model)
 
     // MARK: - Measurement
 
-    public async Task<Measurement?> Measure(AudioDevice output, AudioDevice input, int channel, RoomSpeakers speakers, bool keep = true)
+    public async Task<RoomMeasurement?> Measure(AudioDevice output, AudioDevice input, int channel, RoomSpeakers speakers, bool keep = true)
     {
         if (IsBusy) return null;
         LastMessage = null;
@@ -461,9 +359,8 @@ sealed class RoomAudio(AppModel model)
         try
         {
             var measurement = speakers == RoomSpeakers.Stereo
-                ? await MeasureStereo(output, input, channel)
-                : await MeasureSingle(output, input, channel, speakers);
-            if (keep && measurement != null) Add(measurement);
+                ? await MeasureStereo(output, input, channel, keep)
+                : await MeasureSingle(output, input, channel, speakers, keep);
             return measurement;
         }
         catch (Exception e)
@@ -479,7 +376,7 @@ sealed class RoomAudio(AppModel model)
         }
     }
 
-    private async Task<Measurement?> MeasureSingle(AudioDevice output, AudioDevice input, int channel, RoomSpeakers speakers)
+    private async Task<RoomMeasurement?> MeasureSingle(AudioDevice output, AudioDevice input, int channel, RoomSpeakers speakers, bool keep)
     {
         var (recording, inputRate, outputRate) = await Record(output, input, channel, Tail, (rate, micRate, _) =>
         {
@@ -516,15 +413,18 @@ sealed class RoomAudio(AppModel model)
             return null;
         }
         LastMessage = ResultMessage(peakDb, snrDb);
-        return new Measurement
+        var measurement = new RoomMeasurement
         {
-            Speakers = speakers, OutputId = output.Id, Response = response, Impulse = impulse,
-            PeakDb = peakDb, SnrDb = snrDb, Position = NextPosition,
+            Speakers = speakers, Source = CaptureSource(output, input, channel, outputRate, calibration),
+            Response = response, Impulse = impulse, PeakDb = peakDb, SnrDb = snrDb,
+            Position = FirstUnmeasured(MeasurementsFor(output.Id).Select(m => m.Position)),
         };
+        if (keep) await SaveMeasurement(measurement, recording, (int)inputRate);
+        return measurement;
     }
 
     /// One recording: a sweep per speaker, then left / right / left timing chirps.
-    private async Task<Measurement?> MeasureStereo(AudioDevice output, AudioDevice input, int channel)
+    private async Task<RoomMeasurement?> MeasureStereo(AudioDevice output, AudioDevice input, int channel, bool keep)
     {
         const double sweepSeconds = SweepSeconds;
         var (recording, inputRate, outputRate) = await Record(output, input, channel, 0.4, (rate, micRate, _) =>
@@ -552,10 +452,10 @@ sealed class RoomAudio(AppModel model)
         if (RoomResponse.Average([left, right]) is not { } both) return null;
         var snr = Math.Min(analysis.SnrLeftDb, analysis.SnrRightDb);
         LastMessage = ResultMessage(analysis.PeakDb, snr);
-        return new Measurement
+        var measurement = new RoomMeasurement
         {
             Speakers = RoomSpeakers.Stereo,
-            OutputId = output.Id,
+            Source = CaptureSource(output, input, channel, outputRate, calibration),
             Response = both,
             Left = left,
             Right = right,
@@ -565,8 +465,10 @@ sealed class RoomAudio(AppModel model)
             OppositePolarity = analysis.OppositePolarity,
             PeakDb = analysis.PeakDb,
             SnrDb = snr,
-            Position = NextPosition,
+            Position = FirstUnmeasured(MeasurementsFor(output.Id).Select(m => m.Position)),
         };
+        if (keep) await SaveMeasurement(measurement, recording, (int)inputRate);
+        return measurement;
     }
 
     // MARK: - Multichannel
@@ -631,7 +533,13 @@ sealed class RoomAudio(AppModel model)
             result.Channel, layout.Positions[result.Channel],
             calibration != null ? RoomResponse.ApplyCalibration(result.Response, calibration) : result.Response,
             result.Arrival, result.OppositePolarity, result.SnrDb)).ToList();
-        var run = new SpeakerRun { Layout = layout, Speakers = measured, PeakDb = analysis.PeakDb, Position = NextSpeakerPosition(layout) };
+        var run = new RoomSpeakerRun
+        {
+            Layout = layout, Speakers = measured, PeakDb = analysis.PeakDb,
+            Source = CaptureSource(output, input, channel, outputRate, calibration),
+            Position = FirstUnmeasured(SpeakerRunsFor(layout, output.Id).Select(m => m.Position)),
+        };
+        await SaveRecording(store => store.Save(run, recording, (int)inputRate));
         speakerRuns.Add(run);
         LastMessage = ResultMessage(analysis.PeakDb, run.SnrDb);
         Changed?.Invoke();
@@ -1084,7 +992,7 @@ sealed class RoomAudio(AppModel model)
             var seed = (ulong)i * 101;
             var left = Speaker(new EqBand(FilterType.Peak, 68, 3, 4), 82 + spot.Level, 42 + seed, spot.Shift);
             var right = Speaker(new EqBand(FilterType.Peak, 68, -4, 4), 82.9 + spot.Level, 7 + seed, spot.Shift);
-            measurements.Add(new Measurement
+            measurements.Add(new RoomMeasurement
             {
                 Speakers = RoomSpeakers.Stereo,
                 Response = RoomResponse.Average([left, right]) ?? left,
@@ -1170,7 +1078,7 @@ sealed class RoomAudio(AppModel model)
                 return new MeasuredSpeaker(c, p, Response(p, c, i), (Distance(p) + 0.01 * (i % 2)) / SpeakerAlignment.SpeedOfSound,
                                            p.IsLfe() ? null : p == SpeakerPosition.TopRearRight, spot.Snr - (p.IsLfe() ? 3 : 0));
             }).ToList();
-            speakerRuns.Add(new SpeakerRun { Date = DateTime.Today.AddHours(20).AddMinutes(10 + 2 * i), Layout = layout, Speakers = measured, PeakDb = spot.Peak, Position = i });
+            speakerRuns.Add(new RoomSpeakerRun { Date = DateTime.Today.AddHours(20).AddMinutes(10 + 2 * i), Layout = layout, Speakers = measured, PeakDb = spot.Peak, Position = i });
         }
         Changed?.Invoke();
     }

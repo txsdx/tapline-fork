@@ -18,7 +18,7 @@ sealed partial class RoomPage
     {
         if (SurroundLayout != null) return null;
         var measurement = room.Measurements.Where(m => m.Quality is MeasurementQuality.Good or MeasurementQuality.Fair &&
-            m.OutputId == Model.CurrentDeviceId && (m.Impulse != null || m.LeftImpulse != null || m.RightImpulse != null))
+            (m.Impulse != null || m.LeftImpulse != null || m.RightImpulse != null))
             .OrderByDescending(m => m.Position == 0).ThenByDescending(m => m.Date).FirstOrDefault();
         return acousticsSide == EqChannels.Right ? measurement?.RightImpulse ?? measurement?.Impulse
             : measurement?.LeftImpulse ?? measurement?.Impulse;
@@ -29,7 +29,7 @@ sealed partial class RoomPage
         var side = Scope.Segmented<EqChannels>([(EqChannels.Left, L.T("Left")), (EqChannels.Right, L.T("Right"))],
             () => acousticsSide, value => { acousticsSide = value; Update(); }).Width(160);
         Scope.Bind(side, control => control.Visibility = room.Measurements.Any(m =>
-            m.OutputId == Model.CurrentDeviceId && m.LeftImpulse != null && m.RightImpulse != null)
+            m.LeftImpulse != null && m.RightImpulse != null)
             ? Visibility.Visible : Visibility.Collapsed);
 
         var result = Scope.Dynamic(() => (AcousticsImpulse(), acoustics, acousticsProblem), inner =>

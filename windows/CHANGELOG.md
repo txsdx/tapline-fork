@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Room correction saves the original microphone WAV and its analysis for stereo and surround sweeps. Reopen Room on the same output to adjust or refit a correction from the saved measurements.
+
 ## 0.8.0
 
 Ports the Windows-compatible changes from Tapline for macOS 0.6.1–0.8.0 to Equalizer APO and WASAPI.

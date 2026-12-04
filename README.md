@@ -510,7 +510,7 @@ On Windows, Tapline writes Equalizer APO's `config.txt`: one `Device:` section p
 
 ## Privacy and network use
 
-Audio is processed on your computer and is never recorded or sent anywhere. Tapline only goes online when you use headphone correction:
+Tapline processes audio on your computer. On Windows, completed room-correction sweeps save their microphone recordings and analyses locally in `%LOCALAPPDATA%\Tapline\RoomMeasurements`. Open Room with the same output selected to refit those measurements. Deleting a measurement in Room also deletes its recording. Headphone correction uses these online sources:
 
 - **AutoEQ**: the index and profiles are downloaded from GitHub and cached for a week.
 - **squig.link**: the site directory, each database's list of headphones, target curves and the measurements you open are downloaded from the reviewers' squig.link sites and cached. Sites on squig.link's own opt-out list are never contacted.

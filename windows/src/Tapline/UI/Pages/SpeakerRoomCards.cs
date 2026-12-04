@@ -63,7 +63,7 @@ sealed class SpeakerRoomCards
 
     private string OutputName => model.CurrentOutput?.Name ?? "";
 
-    private IReadOnlyList<RoomAudio.SpeakerRun> Runs => room.SpeakerRuns(layout);
+    private IReadOnlyList<RoomSpeakerRun> Runs => room.SpeakerRuns(layout);
 
     private void Refresh() => page.Refresh();
 
@@ -208,12 +208,10 @@ sealed class SpeakerRoomCards
             a.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (spinner.IsIndeterminate != on) spinner.IsIndeterminate = on;
         });
-        var clear = RoomPage.Visible(scope, Ui.Button(L.T("Clear"), () =>
+        var clear = RoomPage.Visible(scope, scope.Bind(Ui.Button(L.T("Clear"), () =>
         {
-            room.ClearSpeakerRuns(layout);
-            fits = null;
-            Refresh();
-        }), () => Runs.Count > 0);
+            if (RoomPage.ConfirmDeleteRecordings()) _ = room.ClearSpeakerRuns(layout);
+        }), button => button.IsEnabled = !room.IsBusy), () => Runs.Count > 0);
 
         var liveMeter = new MeterBar { Horizontal = true, Height = 8, VerticalAlignment = VerticalAlignment.Center };
         scope.Bind(liveMeter, m => m.Set((float)Math.Pow(10, room.InputPeakDb / 20), (float)Math.Pow(10, room.InputRmsDb / 20), 0));
@@ -230,7 +228,7 @@ sealed class SpeakerRoomCards
             ? L.F("%@ is a virtual output. If it belongs to software that changes the sound (such as SoundID Reference or an EQ app), that change ends up in the measurement: switch it off, or make the speakers' own device the output.", output.Name)
             : null);
 
-        var rows = RoomPage.Visible(scope, scope.Dynamic(() => string.Join(",", Runs.Select(r => r.Id)), _ =>
+        var rows = RoomPage.Visible(scope, scope.Dynamic(() => string.Join(",", Runs.Select(r => r.Id)), inner =>
         {
             var list = Ui.VStack(4);
             var runs = Runs;
@@ -242,11 +240,12 @@ sealed class SpeakerRoomCards
                 list.Children.Add(Ui.HStack(10,
                     RoomPage.Tabular(Ui.Text("#" + (index + 1).ToString(CultureInfo.InvariantCulture), 13, null, Theme.Secondary)),
                     Ui.Text(layout.Name),
-                    Ui.Text(run.Date.ToString("t", CultureInfo.CurrentCulture), 13, null, Theme.Secondary),
+                    Ui.Text(run.Date.ToString("g", CultureInfo.CurrentCulture), 13, null, Theme.Secondary),
                     RoomPage.QualityBadge(run.Quality, false),
                     RoomPage.Tabular(Ui.Text(L.F("SNR %.0f dB · peak %.0f dB", run.SnrDb, run.PeakDb), 11.5, null, warn ? Theme.Warning : Theme.Secondary)),
                     Ui.Spacer(),
-                    Ui.IconButton(Glyphs.Delete, () => room.RemoveSpeakerRun(id), size: 12)));
+                    inner.Bind(Ui.IconButton(Glyphs.Delete, () => _ = room.RemoveSpeakerRun(id), L.T("Delete recording and measurement"), size: 12),
+                        button => button.IsEnabled = !room.IsBusy)));
             }
             return list;
         }), () => Runs.Count > 0);
@@ -620,14 +619,14 @@ sealed class SpeakerRoomCards
     }
 
     private sealed record FitKey(string Runs, double CorrectBelow, double SurroundCorrectBelow, double MaxBoost, double Tilt, double Bass,
-                                 int Filters, bool Align, bool Calibrated);
+                                 int Filters, bool Align);
 
     /// Starts a refit when anything the fit depends on changed. Returns whether it did.
     public bool CheckFit()
     {
         var key = new FitKey(string.Join(",", Runs.Select(r => r.Id)), Math.Round(page.CorrectBelow, MidpointRounding.AwayFromZero),
                              Math.Round(surroundCorrectBelow, MidpointRounding.AwayFromZero), page.MaxBoost, page.Tilt, page.Bass, page.FilterCount,
-                             alignSpeakers, room.Calibration != null);
+                             alignSpeakers);
         if (key == lastKey) return false;
         lastKey = key;
         _ = Refit();
@@ -641,12 +640,9 @@ sealed class SpeakerRoomCards
         fitCancel = cancel;
         applied = false;
         correctionMessage = null;
+        fits = null;
         var averages = room.SpeakerAverages(layout);
-        if (averages.Count == 0)
-        {
-            fits = null;
-            return;
-        }
+        if (averages.Count == 0) return;
         try
         {
             await Task.Delay(150, cancel.Token);

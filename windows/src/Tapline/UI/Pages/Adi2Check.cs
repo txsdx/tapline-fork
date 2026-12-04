@@ -12,7 +12,7 @@ sealed partial class RoomPage
     public sealed record SavedAdi2Check(RoomReference Reference, string InputId, int InputChannel,
                                         string? CalibrationName, RoomSpeakers Speakers);
     private SavedAdi2Check? adi2Reference;
-    private RoomAudio.Measurement? adi2Measurement;
+    private RoomMeasurement? adi2Measurement;
     private string? adi2ReferenceKey;
     private string? adi2CheckMessage;
 

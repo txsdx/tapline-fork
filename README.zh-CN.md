@@ -510,7 +510,7 @@ rm -rf ~/Library/Caches/io.github.belugaming.Tapline
 
 ## 隐私与联网
 
-所有声音都在你的电脑上处理，不会录音，也不会上传。只有使用耳机校正时才会联网：
+Tapline 在本机处理音频。Windows 版会把已完成的房间校正扫频录音和分析结果保存在 `%LOCALAPPDATA%\Tapline\RoomMeasurements`。下次选择同一输出设备并打开「房间」页，即可继续调整和计算校正。在房间页删除测量时，也会删除对应录音。耳机校正使用以下在线数据源：
 
 - **AutoEQ**：从 GitHub 下载耳机列表和校正数据，缓存一周。
 - **squig.link**：从各个测评者的 squig.link 站点下载站点目录、耳机列表、目标曲线和你打开的测量数据，下载后会缓存。在 squig.link 退出名单里的站点不会被访问。
