@@ -127,7 +127,7 @@ Windows 没有 macOS 进程截取（process tap）那样的接口，所以 Tapli
 ### 在 Windows 上安装
 
 1. 安装 [Equalizer APO](https://sourceforge.net/projects/equalizerapo/)。安装结束时会弹出 Configurator：勾选你要用的输出设备（音箱、耳机……），然后重启 Windows。
-2. 在[发布页](https://github.com/belugaming/tapline/releases?q=windows)中找到标题以 “Tapline for Windows” 开头的最新版本，下载 `Tapline-x.y.z-win-x64-setup.exe` 并运行。程序还没有代码签名，SmartScreen 可能会拦截：点 **更多信息 → 仍要运行**。
+2. 在 [Tapline for Windows 发布页](https://github.com/txsdx/tapline-fork/releases?q=windows)下载单文件 `Tapline.exe`，直接运行。
 3. 打开 Tapline。如果 Equalizer APO 里已经有配置，Tapline 会先征求你的同意再替换：点**使用 Tapline**，或者点**把原 EQ 导入为预设，然后使用 Tapline**，把原来的 EQ 留成一个预设。原配置还会备份为 `config-before-tapline.txt`，可以在 **设备 → 音频引擎** 中恢复。
 4. 放点音乐，选一个预设，或者接着看下面的[教程](#教程)。
 
@@ -144,7 +144,7 @@ Windows 没有 macOS 进程截取（process tap）那样的接口，所以 Tapli
 
 ### 更新和卸载
 
-更新时，直接运行新版本的安装程序，EQ 和预设都会保留。卸载时，在 **设置 → 应用** 中移除 Tapline，卸载程序会把 Equalizer APO 原来的配置还回去。Tapline 的设置保存在 `%APPDATA%\Tapline`，想一并清除就删掉这个文件夹。
+更新时，先退出 Tapline，再替换 `Tapline.exe`。如需移除，请先退出 Tapline，再运行 `Tapline.exe --uninstall` 恢复原有 Equalizer APO 配置，最后删除程序。如果还要清除本地均衡设置和预设，可删除 `%APPDATA%\Tapline`。
 
 ## 快速上手
 

@@ -40,26 +40,22 @@ jobs:
           -p:Version="$VERSION" -p:FileVersion="$FILE_VERSION" -p:AssemblyVersion="$FILE_VERSION"
           -o artifacts/publish
 
-      - name: Installer
-        run: |
-          choco install innosetup --no-progress -y
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DAppVersion="$VERSION" //DSourceDir="..\\artifacts\\publish" //DOutputDir="..\\artifacts\\dist" installer/Tapline.iss
-
-      # Only the installer: its uninstaller gives Equalizer APO its configuration back.
-      - name: Checksums
-        run: (cd artifacts/dist && sha256sum Tapline-* | tee SHA256SUMS.txt)
+      - name: Checksum
+        run: (cd artifacts/publish && sha256sum Tapline.exe > SHA256SUMS.txt)
 
       - name: Release notes
         run: |
           {
-            awk -v v="$VERSION" '$0 ~ "^## " v {p=1; next} /^## / {p=0} p' CHANGELOG.md
+            awk -v v="$VERSION" '$0 == "## " v {p=1; next} /^## / {p=0} p' CHANGELOG.md
             echo
-            echo "### Install"
-            echo "Requires 64-bit Windows 10 or 11 and [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) (free). Install Equalizer APO first and tick your output devices in its Configurator, restart, then run **Tapline-$VERSION-win-x64-setup.exe**. The app is not code-signed yet, so SmartScreen may warn: click **More info → Run anyway**."
+            echo '### Run on Windows'
+            echo 'On 64-bit Windows 10 or 11, download and run the self-contained `Tapline.exe`. Install [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) separately and enable it on your output devices.'
             echo
-            echo "需要 64 位 Windows 10 或 11，以及免费的 [Equalizer APO](https://sourceforge.net/projects/equalizerapo/)。先安装 Equalizer APO，在它的 Configurator 中勾选输出设备并重启，然后运行 **Tapline-$VERSION-win-x64-setup.exe**。程序还没有代码签名，SmartScreen 可能会拦截：点“更多信息 → 仍要运行”。"
+            echo '在 64 位 Windows 10 或 11 上，下载并直接运行单文件 `Tapline.exe`。请另行安装 [Equalizer APO](https://sourceforge.net/projects/equalizerapo/)，并在所用输出设备上启用它。'
             echo
-            echo "Please report problems in [Issues](https://github.com/belugaming/tapline/issues)."
+            echo 'To remove Tapline, quit it and run `Tapline.exe --uninstall` to restore the prior Equalizer APO configuration before deleting the executable.'
+            echo
+            echo '如需移除 Tapline，请先退出，再运行 `Tapline.exe --uninstall` 恢复原有 Equalizer APO 配置，最后删除程序。'
           } > artifacts/notes.md
           cat artifacts/notes.md
 
@@ -69,7 +65,7 @@ jobs:
         run: |
           prerelease=""
           case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
-          files=(artifacts/dist/Tapline-* artifacts/dist/SHA256SUMS.txt)
+          files=(artifacts/publish/Tapline.exe artifacts/publish/SHA256SUMS.txt)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
             gh release edit "$GITHUB_REF_NAME" --notes-file artifacts/notes.md

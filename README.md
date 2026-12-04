@@ -127,7 +127,7 @@ Windows has no equivalent of the macOS process taps, so Tapline uses [Equalizer 
 ### Install on Windows
 
 1. Install [Equalizer APO](https://sourceforge.net/projects/equalizerapo/). At the end its Configurator opens: tick the output devices you use (speakers, headphones…), then restart Windows.
-2. Download `Tapline-x.y.z-win-x64-setup.exe` from the newest [release](https://github.com/belugaming/tapline/releases?q=windows) whose title starts with "Tapline for Windows", and run it. It is not code-signed yet, so SmartScreen may warn: click **More info → Run anyway**.
+2. Download the self-contained `Tapline.exe` from [Tapline for Windows releases](https://github.com/txsdx/tapline-fork/releases?q=windows) and run it.
 3. Open Tapline. If Equalizer APO already has a configuration, Tapline asks before it replaces it: click **Use Tapline**, or **Import Its EQ as a Preset and Use Tapline** to keep your old EQ as a preset. The old configuration is also kept as `config-before-tapline.txt` and can be restored under **Devices → Audio Engine**.
 4. Play something and pick a preset, or continue with the [tutorials](#tutorials).
 
@@ -144,7 +144,7 @@ The tutorials show the Mac version. The Windows pages work the same way, and a n
 
 ### Update and uninstall
 
-To update, run the installer of the new version; your EQ and presets are kept. To uninstall, remove Tapline in **Settings → Apps**: the uninstaller gives Equalizer APO its previous configuration back. Tapline's settings stay in `%APPDATA%\Tapline`; delete that folder to remove them too.
+To update, quit Tapline and replace `Tapline.exe` with the new version. To remove it, quit Tapline and run `Tapline.exe --uninstall` before deleting the executable. This restores the prior Equalizer APO configuration. To clear your local EQ settings and presets too, delete `%APPDATA%\Tapline`.
 
 ## Quick start
 
