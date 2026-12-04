@@ -2,7 +2,10 @@
 
 ## Unreleased
 
+## 0.8.1
+
 - Room correction saves the original microphone WAV and its analysis for stereo and surround sweeps. Reopen Room on the same output to adjust or refit a correction from the saved measurements.
+- 房间校正会保留立体声和环绕声扫频的原始 WAV 及测量结果。重新打开软件后选择同一输出设备，即可继续调整和重新计算校正。
 
 ## 0.8.0
 
