@@ -85,6 +85,11 @@ sealed class EqualizerPage : PageBase
         [
             Ui.Item(L.T("Reset to Flat"), Model.ResetBands),
             Ui.Item(L.T("Copy A to B"), Model.CopyToOtherSlot),
+            Ui.Item(L.T("Blind EQ Test (ABX)…"), () =>
+            {
+                if (Model.CanPreviewStereo && Model.CurrentOutput is { } output)
+                    new AbxWindow(Window.GetWindow(this), Model, output).ShowDialog();
+            }).Disabled(!Model.CanPreviewStereo),
             null,
             Ui.Item(L.T("Copy as Equalizer APO Text"), () => Ui.Copy(Model.ExportParametricEq())),
             null,
@@ -162,6 +167,8 @@ sealed class EqualizerPage : PageBase
     public static Button PresetMenuButton(AppModel model, UiScope scope, bool small = false)
     {
         var label = Ui.Text("", small ? 12 : 13);
+        label.MaxWidth = small ? 155 : 200;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
         var content = Ui.HStack(7, Ui.Glyph(Glyphs.Library, small ? 12 : 13, Theme.Secondary), label, Ui.Glyph(Glyphs.ChevronDown, 9, Theme.Secondary));
         var button = Ui.MenuButton(content, () =>
         {
@@ -179,8 +186,13 @@ sealed class EqualizerPage : PageBase
             return items;
         }, L.T("Choose a preset"));
         if (small) button.Padding = new Thickness(8, 3, 8, 4);
-        scope.OnRefresh(() => label.Text = model.MatchingPreset is EqPreset p ? AppModel.DisplayName(p) : L.T("Custom"));
-        label.Text = model.MatchingPreset is EqPreset p0 ? AppModel.DisplayName(p0) : L.T("Custom");
+        void RefreshName()
+        {
+            label.Text = model.MatchingPreset is EqPreset p ? AppModel.DisplayName(p) : L.T("Custom");
+            button.ToolTip = label.Text;
+        }
+        scope.OnRefresh(RefreshName);
+        RefreshName();
         return button;
     }
 

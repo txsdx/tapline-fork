@@ -18,31 +18,41 @@ sealed class LoopbackMonitor : IDisposable
     private uint clipped;
     private WasapiLoopbackCapture? capture;
     private string? deviceId;
+    private int expectedRate;
+    private int epoch;
+    private volatile bool running;
 
     public double SampleRate { get; private set; } = 48000;
-    public bool IsRunning => capture != null;
+    public bool IsRunning => running;
 
     /// Starts listening to `device` (or restarts if it changed). Null stops.
-    public void Follow(MMDevice? device)
+    public void Follow(MMDevice? device, int rate)
     {
-        if (device?.ID == deviceId && capture != null) return;
+        if (device?.ID == deviceId && rate == expectedRate && running) return;
         Stop();
         if (device == null) return;
         try
         {
-            var c = new WasapiLoopbackCapture(device);
-            SampleRate = c.WaveFormat.SampleRate;
+            var c = capture = new WasapiLoopbackCapture(device);
             var format = c.WaveFormat;
-            c.DataAvailable += (_, e) => Ingest(e.Buffer, e.BytesRecorded, format);
-            c.RecordingStopped += (_, _) => { };
-            c.StartRecording();
-            capture = c;
+            SampleRate = format.SampleRate > 0 ? format.SampleRate : 48000;
+            int current = epoch;
+            c.DataAvailable += (_, e) => Ingest(e.Buffer, e.BytesRecorded, format, current);
+            c.RecordingStopped += (_, _) =>
+            {
+                lock (gate)
+                {
+                    if (current == epoch) running = false;
+                }
+            };
             deviceId = device.ID;
+            expectedRate = rate;
+            running = true;
+            c.StartRecording();
         }
         catch
         {
-            capture = null;
-            deviceId = null;
+            Stop();
         }
     }
 
@@ -51,12 +61,21 @@ sealed class LoopbackMonitor : IDisposable
         var c = capture;
         capture = null;
         deviceId = null;
+        lock (gate)
+        {
+            epoch++;
+            running = false;
+            written = count = 0;
+            peakL = peakR = 0;
+            sumL = sumR = 0;
+            clipped = 0;
+        }
         if (c == null) return;
         try { c.StopRecording(); } catch { }
         try { c.Dispose(); } catch { }
     }
 
-    private void Ingest(byte[] buffer, int bytes, WaveFormat format)
+    private void Ingest(byte[] buffer, int bytes, WaveFormat format, int current)
     {
         var channels = Math.Max(1, format.Channels);
         var isFloat = IsFloat(format);
@@ -65,6 +84,7 @@ sealed class LoopbackMonitor : IDisposable
         var frames = bytes / (bytesPerSample * channels);
         lock (gate)
         {
+            if (epoch != current) return;
             for (var i = 0; i < frames; i++)
             {
                 var offset = i * channels * bytesPerSample;
@@ -91,7 +111,11 @@ sealed class LoopbackMonitor : IDisposable
 
     public static float Read(byte[] b, int offset, int size, bool isFloat)
     {
-        if (isFloat && size == 4) return BitConverter.ToSingle(b, offset);
+        if (isFloat && size == 4)
+        {
+            float sample = BitConverter.ToSingle(b, offset);
+            return float.IsFinite(sample) ? sample : 0;
+        }
         return size switch
         {
             2 => BitConverter.ToInt16(b, offset) / 32768f,

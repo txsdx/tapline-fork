@@ -320,6 +320,8 @@ public sealed class StereoSweepPlan
     {
         public required FrequencyResponse Left { get; init; }
         public required FrequencyResponse Right { get; init; }
+        public RoomImpulse? LeftImpulse { get; init; }
+        public RoomImpulse? RightImpulse { get; init; }
         /// <summary>Right arrival minus left arrival, seconds (positive: the right speaker is farther).</summary>
         public double? ArrivalDifference { get; init; }
         /// <summary>True when the speakers have opposite polarity, null when unclear.</summary>
@@ -399,6 +401,8 @@ public sealed class StereoSweepPlan
         {
             Left = left,
             Right = right,
+            LeftImpulse = RoomImpulse.Segment(ir, fs, leftExpected, leftPeak),
+            RightImpulse = RoomImpulse.Segment(ir, fs, (int)(plan.RightStart * fs) + n - 1, rightPeak),
             ArrivalDifference = arrival,
             OppositePolarity = polarity,
             SnrLeftDb = snrL,

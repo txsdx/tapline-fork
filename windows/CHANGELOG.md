@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+Ports the Windows-compatible changes from Tapline for macOS 0.6.1–0.8.0 to Equalizer APO and WASAPI.
+
+- **Loudness Compensation** in Effects follows Windows endpoint attenuation while Tapline is running. Set the listening level manually for a DAC or amplifier with its own volume control. Equalizer APO applies the shelves and a matching preamp reduction. On surround outputs the LFE channel is left out.
+- **Presets Folder** in Settings syncs user presets via a directory such as a OneDrive or Dropbox folder. Concurrent edits keep a conflict copy. Removed or replaced files go to `.tapline-removed` inside that folder.
+- **Blind EQ Test (ABX)** in the Equalizer's More menu compares the current curve with EQ off, the other A/B slot or a preset using up to 12 seconds of a local WAV. The test matches levels and switches between aligned streams without reloading Equalizer APO between trials. It reports the score and its chance under guessing.
+- **Relative Hearing Test** in Assistant uses quiet tones on stereo headphones to compare frequencies and ears. Save the suggested compensation as a preset or add it to the current EQ if there is room.
+- **Room Acoustics** uses stereo-path sweeps to show bass decay, octave-band RT60 and early reflections. **Subwoofer Check** compares separate and combined sweeps to estimate crossover cancellation and suggest timing or polarity changes.
+- **RME ADI-2** exports a shared Bass shelf along with separate bells when using Dual EQ. Save the measured and predicted responses, then run a dedicated verification sweep with the DAC's EQ enabled.
+- Fixed spectrum analysis below 40 kHz and truncated long preset names in the tray panel with the full name available on hover.
+
 ## 0.5.0
 
 Brings over Listen As, the linear-phase EQ and surround speaker calibration of Tapline 0.5.0 for macOS. The low-latency linear-phase mode and the Audio Unit plugin are macOS only.

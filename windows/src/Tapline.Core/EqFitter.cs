@@ -35,9 +35,12 @@ public static class EqFitter
         /// <summary>Smoothing width in octaves below 1 kHz.</summary>
         public double LowSmoothingOctaves { get; set; } = 1.0 / 6;
         /// <summary>Fixed bell slots of a hardware EQ. When set, the fit uses at most one
-        /// bell per slot, each within its slot's limits, and no shelves;
+        /// bell per slot, each within its slot's limits, plus any hardware shelves;
         /// <see cref="MaxFilters"/> is ignored.</summary>
         public IReadOnlyList<Slot>? Slots { get; set; }
+        public (Slot? Bass, Slot? Treble) ShelfSlots { get; set; }
+        /// <summary>Hardware shelves shared by both channels, chosen by an earlier fit.</summary>
+        public IReadOnlyList<EqBand>? FixedShelves { get; set; }
         /// <summary>Round the result to the steps a hardware EQ can be set to.</summary>
         public double? GainStepDb { get; set; }
         public double? QStep { get; set; }
@@ -62,6 +65,9 @@ public static class EqFitter
             && LevelMatchRange.Equals(other.LevelMatchRange) && MaxQ.Equals(other.MaxQ)
             && LowSmoothingOctaves.Equals(other.LowSmoothingOctaves) && GainStepDb == other.GainStepDb && QStep == other.QStep
             && Strength.Equals(other.Strength)
+            && ShelfSlots.Equals(other.ShelfSlots)
+            && (FixedShelves is null ? other.FixedShelves is null
+                : other.FixedShelves is not null && FixedShelves.SequenceEqual(other.FixedShelves))
             && (Slots is null ? other.Slots is null : other.Slots is not null && Slots.SequenceEqual(other.Slots));
 
         public override readonly int GetHashCode() =>
@@ -70,7 +76,8 @@ public static class EqFitter
     }
 
     /// <summary>One band of a hardware parametric EQ.</summary>
-    public readonly record struct Slot((double Min, double Max) FrequencyRange, (double Min, double Max) QRange)
+    public readonly record struct Slot((double Min, double Max) FrequencyRange, (double Min, double Max) QRange,
+                                       double? FrequencyStep = null)
     {
         public bool Accepts(double frequency, double q) =>
             frequency >= FrequencyRange.Min - 1e-6 && frequency <= FrequencyRange.Max + 1e-6
@@ -273,9 +280,11 @@ public static class EqFitter
             public double Log2F = log2F;
             public double Gain = gain;
             public double LogQ = logQ;
+            public EqBand? Fixed;
 
             public readonly double Frequency => Math.Pow(2, Log2F);
             public readonly double Q => Math.Exp(LogQ);
+            public readonly bool TakesBellSlot => Kind == Kind.Peak && Fixed is null;
         }
 
         private readonly double[] f;
@@ -331,8 +340,15 @@ public static class EqFitter
         private bool FitsSlots(IReadOnlyList<Filter> list)
         {
             if (options.Slots is not { } slots) return true;
-            return Assign(list.Select(x => (x.Frequency, x.Q)).ToArray(), slots) is not null;
+            return Assign(list.Where(x => x.TakesBellSlot).Select(x => (x.Frequency, x.Q)).ToArray(), slots) is not null;
         }
+
+        private Slot? ShelfSlot(Kind kind) => kind switch
+        {
+            Kind.LowShelf => options.ShelfSlots.Bass,
+            Kind.HighShelf => options.ShelfSlots.Treble,
+            _ => null,
+        };
 
         // Bounds per kind
         private Filter Clamp(Filter x)
@@ -346,15 +362,15 @@ public static class EqFitter
                     x.LogQ = x.LogQ.Clamp(Math.Log(qr.Min), Math.Log(qr.Max));
                     break;
                 case Kind.LowShelf:
-                    x.Log2F = x.Log2F.Clamp(Math.Log2(40), Math.Log2(250));
-                    x.LogQ = x.LogQ.Clamp(Math.Log(0.4), Math.Log(1.2));
-                    break;
                 case Kind.HighShelf:
-                    x.Log2F = x.Log2F.Clamp(Math.Log2(4000), Math.Log2(14_000));
-                    x.LogQ = x.LogQ.Clamp(Math.Log(0.4), Math.Log(1.2));
+                    var shelf = ShelfSlot(x.Kind) ?? new Slot(x.Kind == Kind.LowShelf ? (40, 250) : (4000, 14_000), (0.4, 1.2));
+                    x.Log2F = x.Log2F.Clamp(Math.Log2(shelf.FrequencyRange.Min), Math.Log2(shelf.FrequencyRange.Max));
+                    x.LogQ = x.LogQ.Clamp(Math.Log(shelf.QRange.Min), Math.Log(shelf.QRange.Max));
                     break;
             }
-            x.Gain = x.Gain.Clamp(-options.MaxCutDb, options.MaxBoostDb);
+            double maxGain = x.Kind == Kind.LowShelf && options.Slots is not null && options.NoBoostBelow.HasValue
+                ? 0 : options.MaxBoostDb;
+            x.Gain = x.Gain.Clamp(-options.MaxCutDb, maxGain);
             return x;
         }
 
@@ -363,7 +379,9 @@ public static class EqFitter
 
         private double[] Response(Filter x)
         {
-            var k = BiquadCoefficients.Design(TypeOf(x.Kind), x.Frequency, x.Gain, x.Q, SampleRate);
+            var k = x.Fixed is { } band
+                ? BiquadCoefficients.Design(band.Type, band.Frequency, band.Gain, band.Q, SampleRate)
+                : BiquadCoefficients.Design(TypeOf(x.Kind), x.Frequency, x.Gain, x.Q, SampleRate);
             var result = new double[f.Length];
             for (int i = 0; i < f.Length; i++)
             {
@@ -387,7 +405,7 @@ public static class EqFitter
 
         private void Add(Filter x)
         {
-            x = Clamp(x);
+            if (x.Fixed is null) x = Clamp(x);
             var r = Response(x);
             filters.Add(x);
             responses.Add(r);
@@ -418,23 +436,34 @@ public static class EqFitter
             }
         }
 
+        private int Budgeted => filters.Count(x => x.Fixed is null && (options.Slots is null || x.TakesBellSlot));
+
         public void Fit()
         {
             int budget = Math.Max(1, options.Slots?.Count ?? options.MaxFilters);
 
-            // Shelves for broad bass / treble trends (hardware slots take bells only).
-            if (options.Slots is null)
+            foreach (var shelf in options.FixedShelves ?? [])
             {
-                double bass = Mean(c, 20, 60);
-                if (Math.Abs(bass) > 0.5 && filters.Count < budget && options.KeepBassBelow is null)
+                if (!shelf.IsEnabled || shelf.Type is not (FilterType.LowShelf or FilterType.HighShelf)) continue;
+                var kind = shelf.Type == FilterType.LowShelf ? Kind.LowShelf : Kind.HighShelf;
+                Add(new Filter(kind, Math.Log2(shelf.Frequency), shelf.Gain, Math.Log(shelf.Q)) { Fixed = shelf });
+            }
+
+            bool ShelfAvailable(Kind kind) => filters.All(x => x.Kind != kind)
+                && (options.Slots is null ? Budgeted < budget : ShelfSlot(kind) is not null);
+            // Hardware shelves handle broad trends without using a bell slot.
+            if (options.Slots is null || options.ShelfSlots != default)
+            {
+                double bass = options.Slots is null ? Mean(c, 20, 60) : Mean(c, 25, 100);
+                if (Math.Abs(bass) > 0.5 && ShelfAvailable(Kind.LowShelf) && options.KeepBassBelow is null)
                     Add(new Filter(Kind.LowShelf, Math.Log2(105), bass, Math.Log(0.71)));
                 double treble = Mean(c, 10_000, 14_000);
-                if (Math.Abs(treble) > 0.5 && filters.Count < budget && options.CorrectOnlyBelow is null)
+                if (Math.Abs(treble) > 0.5 && ShelfAvailable(Kind.HighShelf) && options.CorrectOnlyBelow is null)
                     Add(new Filter(Kind.HighShelf, Math.Log2(10_000), treble * 0.6, Math.Log(0.71)));
                 Refine();
             }
 
-            while (filters.Count < budget)
+            while (Budgeted < budget)
             {
                 // Largest weighted residual in the band we trust, among the spots a free slot can take.
                 var range = PeakFrequencyRange;
@@ -473,8 +502,8 @@ public static class EqFitter
 
             // Drop filters that ended up doing nothing, and boosts above the ceiling.
             var keep = Enumerable.Range(0, filters.Count)
-                .Where(i => Math.Abs(filters[i].Gain) >= 0.25
-                            && !(options.NoBoostAbove is { } ceiling && filters[i].Gain > 0 && filters[i].Kind != Kind.LowShelf && filters[i].Frequency > ceiling))
+                .Where(i => filters[i].Fixed is not null || (Math.Abs(filters[i].Gain) >= 0.25
+                            && !(options.NoBoostAbove is { } ceiling && filters[i].Gain > 0 && filters[i].Kind != Kind.LowShelf && filters[i].Frequency > ceiling)))
                 .ToList();
             if (keep.Count != filters.Count)
             {
@@ -507,17 +536,27 @@ public static class EqFitter
             for (int k = 0; k < filters.Count; k++)
             {
                 var x = filters[k];
+                if (x.Fixed is not null) continue;
                 if (options.GainStepDb is { } gainStep && gainStep > 0) x.Gain = Swift.Rounded(x.Gain / gainStep) * gainStep;
                 if (options.QStep is { } qStep && qStep > 0) x.LogQ = Math.Log(Math.Max(qStep, Swift.Rounded(x.Q / qStep) * qStep));
-                if (options.Slots is not null) x.Log2F = Math.Log2(RoundedFrequency(x.Frequency));
+                if (ShelfSlot(x.Kind) is { } shelf)
+                {
+                    double f = shelf.FrequencyStep is { } step ? Swift.Rounded(x.Frequency / step) * step : RoundedFrequency(x.Frequency);
+                    x.Log2F = Math.Log2(f.Clamp(shelf.FrequencyRange));
+                    x.LogQ = x.LogQ.Clamp(Math.Log(shelf.QRange.Min), Math.Log(shelf.QRange.Max));
+                }
+                else if (options.Slots is not null) x.Log2F = Math.Log2(RoundedFrequency(x.Frequency));
                 filters[k] = x;
             }
-            if (options.Slots is { } slots
-                && (Assign(filters.Select(x => (x.Frequency, x.Q)).ToArray(), slots) ?? RelaxedPlacement(slots)) is { } placement)
+            var bells = Enumerable.Range(0, filters.Count).Where(i => filters[i].TakesBellSlot).ToArray();
+            var parameters = bells.Select(i => (filters[i].Frequency, filters[i].Q)).ToArray();
+            if (options.Slots is { } slots && (Assign(parameters, slots) ??
+                Assign(parameters, slots.Select(s => new Slot(s.FrequencyRange, (0, 1000))).ToArray())) is { } placement)
             {
-                for (int k = 0; k < filters.Count; k++)
+                for (int j = 0; j < bells.Length; j++)
                 {
-                    var slot = slots[placement[k]];
+                    int k = bells[j];
+                    var slot = slots[placement[j]];
                     var x = filters[k];
                     x.Log2F = x.Log2F.Clamp(Math.Log2(slot.FrequencyRange.Min), Math.Log2(slot.FrequencyRange.Max));
                     x.LogQ = x.LogQ.Clamp(Math.Log(slot.QRange.Min), Math.Log(slot.QRange.Max));
@@ -526,13 +565,6 @@ public static class EqFitter
             }
             responses = filters.Select(Response).ToList();
             RecomputeTotal();
-        }
-
-        /// <summary>Placement by frequency alone, for when rounding nudged a Q just past a limit.</summary>
-        private int[]? RelaxedPlacement(IReadOnlyList<Slot> slots)
-        {
-            var loose = slots.Select(s => new Slot(s.FrequencyRange, (0, 1000))).ToArray();
-            return Assign(filters.Select(x => (x.Frequency, x.Q)).ToArray(), loose);
         }
 
         /// <summary>Coordinate pattern search over (log2 f, gain, ln q) of every filter.</summary>
@@ -550,6 +582,7 @@ public static class EqFitter
                 bool improved = false;
                 for (int k = 0; k < filters.Count; k++)
                 {
+                    if (filters[k].Fixed is not null) continue;
                     for (int param = 0; param < 3; param++)
                     {
                         foreach (double direction in (ReadOnlySpan<double>)[1.0, -1.0])
@@ -593,7 +626,7 @@ public static class EqFitter
             static int Order(Filter x) => x.Kind == Kind.LowShelf ? 0 : x.Kind == Kind.Peak ? 1 : 2;
             return filters
                 .OrderBy(Order).ThenBy(x => x.Frequency)
-                .Select(x => new EqBand(TypeOf(x.Kind),
+                .Select(x => x.Fixed ?? new EqBand(TypeOf(x.Kind),
                                         Swift.Rounded(x.Frequency),
                                         Swift.Rounded(x.Gain * 10) / 10,
                                         Swift.Rounded(x.Q * 100) / 100))

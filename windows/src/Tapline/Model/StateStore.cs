@@ -15,6 +15,10 @@ sealed class PersistedState
     public Dictionary<string, string> DeviceNames { get; set; } = [];
     public Dictionary<string, int> DeviceChannels { get; set; } = [];
     public List<EqPreset> UserPresets { get; set; } = [];
+    public string? PresetFolderPath { get; set; }
+    public bool PresetFolderEnabled { get; set; }
+    public Dictionary<Guid, EqPreset> PresetFolderBase { get; set; } = [];
+    public Dictionary<Guid, DateTimeOffset> PresetFolderModified { get; set; } = [];
     /// Imported Virtual Speakers sets (the files are in %APPDATA%\Tapline\VirtualSpeakers).
     public List<VirtualSpeakerSet> VirtualSpeakerSets { get; set; } = [];
     public bool GlobalShortcuts { get; set; } = true;
@@ -38,6 +42,7 @@ static class StateStore
     // What this version could not read, written back on save (see TolerantJson): profiles and
     // presets entry by entry, and top-level settings it does not know (saved by a newer Tapline).
     private static readonly TolerantJson profiles = new(), presets = new();
+    public static bool HasUnreadablePresets => presets.UnreadableCount > 0;
     private static readonly Dictionary<string, JsonNode?> unknown = [];
 
     public static PersistedState Load()

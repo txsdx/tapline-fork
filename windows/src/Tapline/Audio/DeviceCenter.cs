@@ -76,6 +76,9 @@ sealed class DeviceCenter : IMMNotificationClient, IDisposable
     public float OutputVolume => Safe(() => outputVolume?.MasterVolumeLevelScalar ?? 0, 0f);
     public bool OutputMuted => Safe(() => outputVolume?.Mute ?? false, false);
     public bool HasOutputVolume => outputVolume != null;
+    public double? OutputAttenuationDb => Safe<double?>(() => outputVolume is { } volume
+        ? Math.Min(0, volume.MasterVolumeLevel - volume.VolumeRange.MaxDecibels)
+        : null, null);
 
     private void debounceTick()
     {

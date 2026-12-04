@@ -40,6 +40,8 @@ sealed class AppModel
     private readonly DispatcherTimer configTimer;
     private readonly DispatcherTimer meterTimer;
     private readonly DispatcherTimer sessionTimer;
+    private readonly DispatcherTimer loudnessTimer;
+    private readonly Dictionary<string, double> endpointAttenuation = [];
     private readonly SpectrumAnalyzer analyzer = new(8192, 320);
     private readonly float[] analyzerBuffer = new float[8192];
     private HotKeys? hotKeys;
@@ -80,20 +82,37 @@ sealed class AppModel
         meterTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, (_, _) => MeterTick(), dispatcher) { IsEnabled = false };
         sessionTimer = new DispatcherTimer(TimeSpan.FromSeconds(1.5), DispatcherPriority.Background, (_, _) => RefreshSessions(), dispatcher) { IsEnabled = false };
         firTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(500), DispatcherPriority.Normal, (_, _) => MakeFirFiles(), dispatcher) { IsEnabled = false };
+        loudnessTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(600), DispatcherPriority.Background, (_, _) =>
+        {
+            loudnessTimer!.Stop();
+            ScheduleConfig();
+        }, dispatcher) { IsEnabled = false };
 
         Devices.Changed += () =>
         {
             RememberDevices();
             RefreshSessions();
-            if (viewers > 0) Loopback.Follow(Devices.DefaultOutputDevice);
+            if (viewers > 0) FollowLoopback();
             ScheduleConfig();
             NotifyChanged();
         };
-        Devices.VolumeChanged += NotifyChanged;
+        Devices.VolumeChanged += () =>
+        {
+            var fx = Settings.Effects;
+            if (PowerOn && fx.LoudnessEnabled && fx.LoudnessLevelSource == LoudnessLevelSource.Automatic)
+            {
+                // A reload restarts Equalizer APO's convolver. Apply the last volume in a burst of changes.
+                loudnessTimer.Stop();
+                loudnessTimer.Start();
+            }
+            NotifyChanged();
+        };
         RememberDevices();
         if (Snapshot.UsesDemoData) SetUpDemo();
         WriteConfig();
         if (!Snapshot.IsActive) UpdateShortcuts();
+        PresetFolder = new PresetFolder(state, dispatcher, NotifyChanged, ScheduleSave);
+        PresetFolder.Start();
     }
 
     public event Action? Changed;
@@ -108,6 +127,7 @@ sealed class AppModel
     public SquigService Squig { get; }
     public Prefs Prefs { get; }
     public VirtualSpeakerLibrary Speakers { get; }
+    public PresetFolder PresetFolder { get; }
     /// Why the chosen Virtual Speakers set could not be loaded or written.
     public string? VirtualSpeakersProblem { get; private set; }
     /// Why the linear-phase EQ's files could not be written.
@@ -219,6 +239,11 @@ sealed class AppModel
             // "Listen as" plays on the current output only, also when its EQ was never changed.
             var simulated = Simulating ? state.ListenAs : null;
             var current = CurrentOutput;
+            if (current != null)
+            {
+                if (Devices.OutputAttenuationDb is { } db && double.IsFinite(db)) endpointAttenuation[current.Id] = db;
+                else endpointAttenuation.Remove(current.Id);
+            }
             var profiles = state.Profiles.Where(p => p.Key != "none").ToList();
             if (simulated != null && current != null && !state.Profiles.ContainsKey(current.Id))
                 profiles.Add(new(current.Id, DspSettings.Flat));
@@ -235,7 +260,8 @@ sealed class AppModel
                                                 channels, rate, p.Value,
                                                 ApoConfig.ProcessesPerSpeaker(channels, layout) ? null : SpeakerFilesFor(p.Value, channels, rate),
                                                 p.Key == current?.Id ? simulated : null, layout,
-                                                ApoConfig.ProcessesPerSpeaker(channels, layout) ? null : FirFilesFor(p.Key, p.Value, channels, rate));
+                                                ApoConfig.ProcessesPerSpeaker(channels, layout) ? null : FirFilesFor(p.Key, p.Value, channels, rate),
+                                                endpointAttenuation.TryGetValue(p.Key, out var attenuation) ? attenuation : null);
                 })
                 .Where(d => !string.Equals(d.Guid, bypassDeviceGuid, StringComparison.OrdinalIgnoreCase))
                 .ToList();
@@ -266,6 +292,7 @@ sealed class AppModel
                     var preset = new EqPreset(L.T("Previous Equalizer APO configuration"), parsed.Bands.Take(DspSettings.MaxBands),
                                               parsed.PreampDb ?? 0, parsed.PreampDb == null) { Source = "Equalizer APO" };
                     state.UserPresets.Add(preset);
+                    PresetFolder.LocalChanged(preset.Id);
                 }
             }
             catch (Exception e) when (e is ParametricEqParseException or FormatException or ArgumentException or InvalidOperationException)
@@ -439,21 +466,31 @@ sealed class AppModel
 
     /// Leaves `device` unprocessed while a measurement runs, so it sees the speakers and the room: the
     /// device's whole section (EQ, effects and speaker corrections) leaves Equalizer APO's configuration.
-    public async Task BypassWhile(AudioDevice device, Func<Task> action)
+    public async Task BypassWhile(AudioDevice device, Func<Task> action, CancellationToken cancel = default)
     {
+        if (bypassDeviceGuid != null) throw new InvalidOperationException(L.T("Finish the other audio test first."));
+        cancel.ThrowIfCancellationRequested();
         bypassDeviceGuid = device.Guid;
-        WriteConfig();
         try
         {
-            await Task.Delay(400);
+            WriteConfig();
+            if (Status == EngineStatus.WriteFailed)
+                throw new InvalidOperationException(LastError ?? L.T("Could not bypass Equalizer APO."));
+            await Task.Delay(400, cancel);
             await action();
         }
         finally
         {
-            bypassDeviceGuid = null;
-            WriteConfig();
+            if (bypassDeviceGuid != null)
+            {
+                bypassDeviceGuid = null;
+                WriteConfig();
+            }
         }
     }
+
+    public bool CanPreviewStereo => !Snapshot.IsActive && bypassDeviceGuid == null && CurrentOutput is { Channels: 2 } output &&
+        (!EqualizerApo.IsInstalledOn(output) || !EqualizerApo.HasForeignConfig || state.TookOverApoConfig);
 
     // MARK: - Meters & analyzer
 
@@ -461,9 +498,16 @@ sealed class AppModel
     public void MetersAppeared()
     {
         viewers++;
-        if (!Snapshot.UsesDemoData) Loopback.Follow(Devices.DefaultOutputDevice);
+        if (!Snapshot.UsesDemoData) FollowLoopback();
         lastTick = DateTime.UtcNow;
         meterTimer.Start();
+    }
+
+    private void FollowLoopback()
+    {
+        var previousRate = Loopback.SampleRate;
+        Loopback.Follow(Devices.DefaultOutputDevice, Devices.DefaultOutput?.SampleRate ?? 48000);
+        if (previousRate != Loopback.SampleRate) analyzer.Reset();
     }
 
     public void MetersDisappeared()
@@ -794,6 +838,8 @@ sealed class AppModel
     /// Copies the visible slot into the hidden one so A and B start identical.
     public void CopyToOtherSlot() => alternate[CurrentDeviceId] = Settings.Clone();
 
+    public DspSettings OtherCompareSettings => alternate.TryGetValue(CurrentDeviceId, out var other) ? other.Clone() : Settings.Clone();
+
     // MARK: - Bands
 
     public EqBand? SelectedBand => SelectedBandId is Guid id && Settings.Bands.Any(b => b.Id == id) ? Settings.Bands.First(b => b.Id == id) : null;
@@ -854,8 +900,13 @@ sealed class AppModel
 
     public EqPreset SaveCurrentAsPreset(string name, string? source = null, bool includeEffects = false)
     {
-        var preset = EqPreset.From(name, Settings, source, includeEffects);
+        return SavePreset(EqPreset.From(name, Settings, source, includeEffects));
+    }
+
+    public EqPreset SavePreset(EqPreset preset)
+    {
         state.UserPresets.Add(preset);
+        PresetFolder.LocalChanged(preset.Id);
         ScheduleSave();
         NotifyChanged();
         return preset;
@@ -866,13 +917,15 @@ sealed class AppModel
         var p = state.UserPresets.FirstOrDefault(x => x.Id == id);
         if (p == null) return;
         p.Name = name;
+        PresetFolder.LocalChanged(id);
         ScheduleSave();
         NotifyChanged();
     }
 
     public void DeletePreset(Guid id)
     {
-        state.UserPresets.RemoveAll(p => p.Id == id);
+        if (state.UserPresets.RemoveAll(p => p.Id == id) == 0) return;
+        PresetFolder.LocalChanged(id);
         ScheduleSave();
         NotifyChanged();
     }
@@ -929,6 +982,7 @@ sealed class AppModel
             var updated = EqPreset.From(name, Settings, source);
             updated.Id = state.UserPresets[existing].Id;
             state.UserPresets[existing] = updated;
+            PresetFolder.LocalChanged(updated.Id);
             ScheduleSave();
             NotifyChanged();
             return updated;
@@ -1013,6 +1067,8 @@ sealed class AppModel
 
     public void ResetEverything()
     {
+        if (PresetFolder.Busy) return;
+        PresetFolder.DetachForReset();
         state.Profiles.Clear();
         state.UserPresets.Clear();
         state.CorrectionReferences.Clear();
@@ -1042,17 +1098,25 @@ sealed class AppModel
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { LastError = e.Message; }
     }
 
-    public void Shutdown()
+    public void RestoreAudioAfterTests()
     {
-        // Quitting during a measurement: give the device its EQ back.
         if (bypassDeviceGuid != null)
         {
             bypassDeviceGuid = null;
             WriteConfig();
         }
+    }
+
+    public void Shutdown()
+    {
+        PresetFolder.Stop();
+        RestoreAudioAfterTests();
         SaveNow();
+        configTimer.Stop();
+        firTimer.Stop();
         meterTimer.Stop();
         sessionTimer.Stop();
+        loudnessTimer.Stop();
         Loopback.Dispose();
         hotKeys?.Dispose();
         Devices.Dispose();

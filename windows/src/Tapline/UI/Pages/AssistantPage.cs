@@ -29,12 +29,25 @@ sealed class AssistantPage : PageBase
         Content = Ui.Page(Ui.VStack(16,
             HeadphoneCorrection.Card(model, Scope),
             ListenAs.Card(model, Scope),
+            HearingTestCard(),
             toneRow,
             PresetsCard(),
             ImportExportCard()), 980);
     }
 
     protected override void OnActivated() => HeadphoneCorrection.LoadData(Model);
+
+    private FrameworkElement HearingTestCard()
+    {
+        var start = Scope.Bind(Ui.Button(L.T("Open Hearing Test…"), () =>
+        {
+            if (Model.CanPreviewStereo && Model.CurrentOutput is { } output)
+                new HearingTestWindow(Window.GetWindow(this), Model, output).ShowDialog();
+        }), button => button.IsEnabled = Model.CanPreviewStereo);
+        return Ui.Card(L.T("Personal Compensation"),
+            L.T("Compare your relative hearing in each ear with soft tones on stereo headphones, then add a gentle EQ if needed."),
+            Glyphs.Headphones, start);
+    }
 
     // MARK: - Quick tone
 

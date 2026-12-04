@@ -162,21 +162,25 @@ sealed class EqGraph : FrameworkElement
     {
         var levels = model.Meters.Spectrum;
         var freqs = model.Meters.SpectrumFrequencies;
-        if (levels.Length != freqs.Length || levels.Length < 2) return;
+        if (levels.Length != freqs.Length) return;
+        // The analyzer stops at Nyquist on low-rate endpoints such as Bluetooth headsets.
+        int count = Array.IndexOf(levels, float.NegativeInfinity);
+        if (count < 0) count = levels.Length;
+        if (count < 2) return;
         var line = new StreamGeometry();
         var fill = new StreamGeometry();
         using (var c = line.Open())
         using (var f = fill.Open())
         {
             f.BeginFigure(new Point(X(freqs[0]), plot.Bottom), true, true);
-            for (var i = 0; i < levels.Length; i++)
+            for (var i = 0; i < count; i++)
             {
                 var p = new Point(X(freqs[i]), SpectrumY(levels[i]));
                 if (i == 0) c.BeginFigure(p, false, false);
                 else c.LineTo(p, true, true);
                 f.LineTo(p, false, false);
             }
-            f.LineTo(new Point(X(freqs[^1]), plot.Bottom), false, false);
+            f.LineTo(new Point(X(freqs[count - 1]), plot.Bottom), false, false);
         }
         var gradient = new LinearGradientBrush(
             Color.FromArgb(87, Theme.SpectrumColor.R, Theme.SpectrumColor.G, Theme.SpectrumColor.B),

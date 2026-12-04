@@ -41,7 +41,11 @@ sealed class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, e) => CrashLog.Write(e.ExceptionObject as Exception);
         app.Startup += (_, _) => app.Start(args.Contains(LaunchAtLogin.BackgroundArgument));
         // Signing out, shutting down or an update closing Tapline: changes from the last half second are saved too.
-        app.SessionEnding += (_, _) => app.model?.SaveNow();
+        app.SessionEnding += (_, _) =>
+        {
+            app.model?.RestoreAudioAfterTests();
+            app.model?.SaveNow();
+        };
         return app.Run();
     }
 

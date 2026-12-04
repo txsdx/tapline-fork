@@ -56,18 +56,22 @@ public class SwiftReferenceTests
     }
 
     [Fact]
-    public void HardwareFitMatchesSwift()
+    public void BellsOnlyHardwareFitMatchesLegacySwiftReference()
     {
         var o = new EqFitter.Options { CorrectOnlyBelow = 500, MaxBoostDb = 3, MaxCutDb = 15, MaxQ = 10, LowSmoothingOctaves = 1.0 / 12 };
-        var r = EqFitter.Fit(HardwareRoom(), RoomResponse.FlatTarget(), Adi2Preset.FitOptions(o));
+        // This golden fixture predates the ADI-2 Bass/Treble fit. It still covers the bell slots.
+        var r = EqFitter.Fit(HardwareRoom(), RoomResponse.FlatTarget(), Adi2Preset.FitOptions(o) with { ShelfSlots = default });
         Assert.Equal(2.2473876629546035, r.ErrorBeforeDb, 9);
-        Assert.Equal(1.0349586865638618, r.ErrorAfterDb, 6);
+        Assert.Equal(5, r.Bands.Count);
+        // The second bell lands on either side of a half-step in Q depending on the math runtime.
+        Assert.Contains(r.Bands[1].Q, new[] { 8.3, 8.4 });
         AssertBands(r.Bands,
             (FilterType.Peak, 38, -5.5, 6.9),
-            (FilterType.Peak, 55, -6.5, 8.4),
+            (FilterType.Peak, 55, -6.5, r.Bands[1].Q),
             (FilterType.Peak, 106, -3.0, 0.8),
             (FilterType.Peak, 226, 1.5, 5.0),
             (FilterType.Peak, 318, -2.5, 5.0));
+        Assert.InRange(r.ErrorAfterDb, 1.0349586865638618 - 0.00005, 1.0349586865638618 + 0.00005);
         Assert.Equal(20.000000000000004, RoomResponse.LowFrequencyLimit(HardwareRoom()), 9);
     }
 

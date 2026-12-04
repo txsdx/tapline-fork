@@ -204,9 +204,11 @@ public class Adi2PresetTests
         };
         var result = EqFitter.Fit(measured, RoomResponse.FlatTarget(), Adi2Preset.FitOptions(baseOptions));
 
-        Assert.True(result.Bands.Count <= 5);
-        Assert.True(result.Bands.Count(b => b.Frequency < 200) <= 3);
-        Assert.All(result.Bands, b => Assert.True(b.Type == FilterType.Peak && Math.Abs(b.Gain) <= 12));
+        var bells = result.Bands.Where(b => b.Type == FilterType.Peak).ToArray();
+        Assert.True(bells.Length <= 5);
+        Assert.True(bells.Count(b => b.Frequency < 200) <= 3);
+        Assert.All(result.Bands, b => Assert.True(Math.Abs(b.Gain) <= 12 &&
+            (b.Type == FilterType.Peak || b.Type == FilterType.LowShelf && b.Frequency is >= 20 and <= 150)));
         Assert.True(result.Bands.All(b => Math.Abs(b.Gain * 2 - Math.Round(b.Gain * 2, MidpointRounding.AwayFromZero)) < 1e-9),
                     $"gain steps: {string.Join(", ", result.Bands.Select(b => b.Gain))}");
         Assert.True(result.Bands.All(b => Math.Abs(b.Q * 10 - Math.Round(b.Q * 10, MidpointRounding.AwayFromZero)) < 1e-6),

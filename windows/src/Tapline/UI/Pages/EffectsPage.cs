@@ -44,12 +44,43 @@ sealed class EffectsPage : PageBase
         grid.Children.Add(width);
         grid.Children.Add(crossfeed);
         grid.Children.Add(speakers);
+        grid.Children.Add(LoudnessCard());
 
         var reset = Ui.Button(L.T("Reset Effects"), () => Model.Mutate(s => s.Effects = new EffectsSettings())).Right();
         var speakerSetup = Scope.Dynamic(() => (Model.IsSurroundOutput ? Model.CurrentLayout : null, Model.CurrentOutput?.Name), inner =>
             Model.IsSurroundOutput && Model.CurrentLayout is { } layout ? SpeakersCard(inner, layout) : null);
         Scope.Bind(speakerSetup, c => c.Visibility = Model.IsSurroundOutput ? Visibility.Visible : Visibility.Collapsed);
         Content = Ui.Page(Ui.VStack(16, intro, speakerSetup, grid, reset));
+    }
+
+    private FrameworkElement LoudnessCard()
+    {
+        EffectsSettings Fx() => Model.Settings.Effects;
+        void Set(Func<EffectsSettings, EffectsSettings> edit, bool dragging = false) =>
+            Model.Mutate(s => s.Effects = edit(s.Effects), undoable: !dragging);
+        static string Phon(double value) => L.F("%.0f phon", value);
+        double Listening() => LoudnessCompensation.ListeningPhon(Fx(), Model.Devices.OutputAttenuationDb);
+        var manual = Scope.LabeledSlider(L.T("Listening"), LoudnessCompensation.MinimumPhon, LoudnessCompensation.MaximumReferencePhon,
+            () => Fx().LoudnessManualPhon, (v, dragging) => Set(f => f with { LoudnessManualPhon = Math.Round(v) }, dragging),
+            Phon, 1, Model.Checkpoint);
+        Scope.Bind(manual, control => control.Visibility = Fx().LoudnessLevelSource == LoudnessLevelSource.Manual || Model.Devices.OutputAttenuationDb == null
+            ? Visibility.Visible : Visibility.Collapsed);
+        return Ui.Card(L.T("Loudness Compensation"),
+            L.T("Restores bass and a little treble at lower listening levels. Set the reference to the level at full Windows volume."),
+            Glyphs.Headphones,
+            Scope.LabeledSwitch(L.T("Enabled"), () => Fx().LoudnessEnabled, v => Set(f => f with { LoudnessEnabled = v })),
+            Scope.LabeledSlider(L.T("Reference"), LoudnessCompensation.MinimumReferencePhon, LoudnessCompensation.MaximumReferencePhon,
+                () => Fx().LoudnessReferencePhon, (v, dragging) => Set(f => f with { LoudnessReferencePhon = Math.Round(v) }, dragging),
+                Phon, 1, Model.Checkpoint),
+            Scope.Check(L.T("Set listening level manually"), () => Fx().LoudnessLevelSource == LoudnessLevelSource.Manual, v => Set(f => f with { LoudnessLevelSource = v ? LoudnessLevelSource.Manual : LoudnessLevelSource.Automatic }),
+                tip: L.T("Use manual mode if you adjust the volume on your amplifier or DAC.")),
+            manual,
+            Scope.Text(() =>
+            {
+                var fx = Fx();
+                var bands = LoudnessCompensation.Fit(Listening(), fx.LoudnessReferencePhon).BandsAt(Model.SampleRate).ToArray();
+                return L.F("Listening: %.0f phon · Headroom: %.1f dB", Listening(), bands.Sum(b => b.Gain));
+            }, 11.5, null, Theme.Secondary));
     }
 
     /// A headphone effect's switch: off on a multichannel speaker output, where the effect never plays.

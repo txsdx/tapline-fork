@@ -16,7 +16,7 @@ namespace Tapline.UI.Pages;
 /// Room correction: measure the speakers with a microphone, check the setup,
 /// and fit an EQ for Tapline or for the EQ built into an RME ADI-2 DAC. On a multichannel
 /// output (5.1 … 7.1.4) the steps after the microphone are `SpeakerRoomCards`'.
-sealed class RoomPage : PageBase
+sealed partial class RoomPage : PageBase
 {
     /// Where the correction runs.
     private enum Hardware { Tapline, Adi2 }
@@ -71,7 +71,8 @@ sealed class RoomPage : PageBase
         room.Changed += Update;
 
         // Stereo: measure, check, correct. A surround layout: its speakers, one by one.
-        var stereo = Visible(Scope, Ui.VStack(16, MeasureCard(), CheckCard(), CorrectionCard()), () => SurroundLayout == null);
+        var stereo = Visible(Scope, Ui.VStack(16, MeasureCard(), CheckCard(), CorrectionCard(), AcousticsCard(), SubwooferCard()),
+            () => SurroundLayout == null);
         var surround = Visible(Scope, Scope.Dynamic(() => SurroundLayout, inner =>
         {
             speakerCards?.Stop();
@@ -565,7 +566,7 @@ sealed class RoomPage : PageBase
 
         var runOn = Ui.HStack(12, Ui.Text(L.T("Run on"), 13, null, Theme.Secondary), hardwarePicker, separateToggle, Ui.Spacer());
         var where = Scope.Text(() => hardware == Hardware.Adi2
-            ? L.T("Fits the ADI-2's own parametric EQ: five bands per channel (bands 4 and 5 from 200 Hz), 0.5 dB steps. The DAC then corrects every source, not only this PC.")
+            ? L.T("Fits five bands per channel plus shared Bass and Treble shelves. The DAC applies the correction to every source.")
             : L.T("Tapline corrects what this PC plays, on the current output."), 11.5, null, Theme.Secondary, wrap: true);
 
         var chartPicker = Visible(Scope, Scope.Segmented<EqChannels>([(EqChannels.Left, L.T("Left")), (EqChannels.Right, L.T("Right"))],
@@ -672,7 +673,7 @@ sealed class RoomPage : PageBase
         return Ui.Card(L.T("4. Correct"),
             L.T("Cuts room resonances first. Dips are only lifted a little: they come from sound cancelling itself and boosting them mostly wastes amplifier power."),
             Glyphs.Wand,
-            runOn, where, chartPicker, chart, sliders, speakersNote, presets, actions, message, adiHint);
+            runOn, where, chartPicker, chart, sliders, speakersNote, presets, actions, message, adiHint, Adi2CheckCard());
     }
 
     private FrameworkElement FiltersRow()
@@ -681,7 +682,7 @@ sealed class RoomPage : PageBase
         label.VerticalAlignment = VerticalAlignment.Center;
         var value = Scope.Dynamic(() => hardware, inner =>
         {
-            if (hardware == Hardware.Adi2) return Ui.Text(L.T("5 per channel (ADI-2)"), 13, null, Theme.Secondary);
+            if (hardware == Hardware.Adi2) return Ui.Text(L.T("5 per channel + shared shelves"), 13, null, Theme.Secondary);
             var count = Tabular(inner.Text(() => filterCount.ToString(CultureInfo.InvariantCulture)));
             count.Width = 22;
             count.TextAlignment = TextAlignment.Center;
@@ -849,9 +850,16 @@ sealed class RoomPage : PageBase
         }
 
         /// The correction as Tapline bands: per channel when separate.
-        public List<EqBand> Bands => Left is { } l && Right is { } r
-            ? [.. l.Bands.Select(b => b with { Channels = EqChannels.Left }), .. r.Bands.Select(b => b with { Channels = EqChannels.Right })]
-            : Combined.Bands;
+        public List<EqBand> Bands
+        {
+            get
+            {
+                if (Left is not { } l || Right is not { } r) return Combined.Bands;
+                var shared = l.Bands.Where(b => r.Bands.Any(other => other.Id == b.Id)).Select(b => b.Id).ToHashSet();
+                return [.. l.Bands.Select(b => b with { Channels = shared.Contains(b.Id) ? EqChannels.Both : EqChannels.Left }),
+                        .. r.Bands.Where(b => !shared.Contains(b.Id)).Select(b => b with { Channels = EqChannels.Right })];
+            }
+        }
     }
 
     private sealed record Overlay(double[][] Positions, double[] Low, double[] High);
@@ -875,6 +883,7 @@ sealed class RoomPage : PageBase
         fitCancel?.Cancel();
         var cancel = new CancellationTokenSource();
         fitCancel = cancel;
+        fits = null;
         applied = false;
         correctionMessage = null;
         if (room.AveragedResponse is not { } measured)
@@ -923,13 +932,12 @@ sealed class RoomPage : PageBase
                 var target = RoomResponse.FlatTarget();
                 // Each response gets its own low-frequency limit: no boosting below the
                 // speakers' roll-off, nor in the half octave above it where they already strain.
-                EqFitter.Result Fit(FrequencyResponse response)
+                EqFitter.Result Fit(FrequencyResponse response, EqFitter.Options options)
                 {
-                    var o = baseOptions;
-                    o.NoBoostBelow = RoomResponse.LowFrequencyLimit(response) * 1.41;
-                    return EqFitter.Fit(response, target, o);
+                    options.NoBoostBelow = RoomResponse.LowFrequencyLimit(response) * 1.41;
+                    return EqFitter.Fit(response, target, options);
                 }
-                var combined = Fit(measured);
+                var combined = Fit(measured, baseOptions);
                 var grid = combined.Frequencies;
                 var advice = RoomAdvisor.Advise(new RoomAdvisor.Input(
                     new FrequencyResponse(grid, combined.Measurement),
@@ -938,7 +946,14 @@ sealed class RoomPage : PageBase
                 var shapes = RoomResponse.Shapes(responses);
                 var outliers = RoomResponse.Outliers(shapes).Select(i => ids[i]).ToHashSet();
                 if (!perChannel || left == null || right == null) return new Fits(combined, null, null, advice) { Shapes = shapes, Outliers = outliers };
-                return new Fits(combined, Fit(left), Fit(right), advice)
+                var channelOptions = baseOptions;
+                if (baseOptions.Slots != null)
+                {
+                    // Dual EQ has separate bells, but Bass and Treble are common to both channels.
+                    channelOptions.ShelfSlots = default;
+                    channelOptions.FixedShelves = combined.Bands.Where(b => b.Type is FilterType.LowShelf or FilterType.HighShelf).ToArray();
+                }
+                return new Fits(combined, Fit(left, channelOptions), Fit(right, channelOptions), advice)
                 {
                     Shapes = shapes,
                     LeftShapes = RoomResponse.Shapes(lefts),

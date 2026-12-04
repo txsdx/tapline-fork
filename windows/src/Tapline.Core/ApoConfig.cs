@@ -44,7 +44,8 @@ public static class ApoConfig
     /// <paramref name="Fir"/>: the linear-phase EQ's files when the device plays in linear phase and
     /// they are ready; until then it plays the biquads.</summary>
     public sealed record Device(string Guid, string Name, int Channels, double SampleRate, DspSettings Settings, SpeakerFiles? Speakers = null,
-                                DeviceSimulation? Simulation = null, SpeakerLayout? Layout = null, FirFiles? Fir = null);
+                                DeviceSimulation? Simulation = null, SpeakerLayout? Layout = null, FirFiles? Fir = null,
+                                double? EndpointAttenuationDb = null);
 
     /// <summary>Whether an output with <paramref name="channels"/> and <paramref name="layout"/> gets the
     /// per-speaker processing: more than two channels, a surround layout (more than a front pair), and
@@ -134,6 +135,8 @@ public static class ApoConfig
             foreach (var b in simulation.PlayedBands.Where(b => !b.Type.UsesGain() || Math.Abs(b.Gain) >= 0.005))
                 sb.AppendLine(Filter(number++, b));
         }
+
+        AppendLoudness(sb, d, ref number);
 
         var fx = s.Effects;
         // Clamp (NaN-safe) every value that is written, so the configuration never holds "NaN".
@@ -298,6 +301,13 @@ public static class ApoConfig
             }
         }
 
+        if (s.Effects.LoudnessEnabled)
+        {
+            SelectChannels(speakers.Where(ch => !IsLfeChannel(ch)).ToArray());
+            AppendLoudness(sb, d, ref number);
+            sb.AppendLine("Channel: all");
+        }
+
         // 2. Swap, width (0 = mono) and balance on the front pair, as one matrix. The headphone effects
         //    (crossfeed, Virtual Speakers, "Listen as") stay off on speakers.
         var fx = s.Effects;
@@ -353,6 +363,21 @@ public static class ApoConfig
             }
         }
         sb.AppendLine("Channel: all");
+    }
+
+    private static void AppendLoudness(StringBuilder sb, Device device, ref int number)
+    {
+        var fx = device.Settings.Effects;
+        if (!fx.LoudnessEnabled) return;
+        var compensation = LoudnessCompensation.Fit(LoudnessCompensation.ListeningPhon(fx, device.EndpointAttenuationDb),
+                                                     fx.LoudnessReferencePhon);
+        var bands = compensation.BandsAt(device.SampleRate).ToArray();
+        if (bands.Length == 0) return;
+        sb.AppendLine("# Loudness compensation");
+        // The shelves are monotonic at Q 0.5. Reserving the sum of their gains means
+        // these filters never increase peak gain even when a device uses manual preamp.
+        sb.AppendLine($"Preamp: {N(-bands.Sum(b => b.Gain), 2)} dB");
+        foreach (var band in bands) sb.AppendLine(Filter(number++, band));
     }
 
     /// One Filter line in the REW/AutoEQ syntax Equalizer APO reads.

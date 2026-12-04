@@ -159,6 +159,8 @@ sealed class MeasurementChart : FrameworkElement
     private double[] measurement = [];
     private double[] target = [];
     private double[] predicted = [];
+    private double[] reference = [];
+    private double[] secondaryReference = [];
     private double[] spreadLow = [];
     private double[] spreadHigh = [];
     private double[][] positions = [];
@@ -167,6 +169,8 @@ sealed class MeasurementChart : FrameworkElement
     {
         IsHitTestVisible = false;
     }
+
+    public double MaximumFrequency { get; init; } = 20_000;
 
     public void Set(IReadOnlyList<double> frequencies, IReadOnlyList<double> measurement, IReadOnlyList<double> target, IReadOnlyList<double> predicted)
     {
@@ -186,18 +190,32 @@ sealed class MeasurementChart : FrameworkElement
         InvalidateVisual();
     }
 
+    public void SetReference(double[] saved)
+    {
+        reference = saved;
+        InvalidateVisual();
+    }
+
+    public void SetSecondaryReference(double[] saved)
+    {
+        secondaryReference = saved;
+        InvalidateVisual();
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         var rect = new Rect(42, 6, Math.Max(1, ActualWidth - 42 - 18), Math.Max(1, ActualHeight - 6 - 22));
         dc.DrawRoundedRectangle(Theme.Panel, new Pen(Theme.PanelStroke, 1), new Rect(0, 0, ActualWidth, ActualHeight), 8, 8);
         if (frequencies.Length < 2) return;
-        var all = measurement.Concat(target).Concat(predicted).Where(double.IsFinite).ToList();
+        var all = measurement.Concat(target).Concat(predicted).Concat(reference).Concat(secondaryReference).Where(double.IsFinite).ToList();
         var lo = Math.Floor((all.Count > 0 ? all.Min() : -10) / 5) * 5 - 5;
         var hi = Math.Ceiling((all.Count > 0 ? all.Max() : 10) / 5) * 5 + 5;
-        double X(double f) => rect.Left + Math.Log(f / 20) / Math.Log(1000) * rect.Width;
+        double X(double f) => rect.Left + Math.Log(f / 20) / Math.Log(MaximumFrequency / 20) * rect.Width;
         double Y(double db) => rect.Bottom - (db - lo) / (hi - lo) * rect.Height;
         var grid = new Pen(Theme.GridMinor, 0.5);
-        foreach (var f in new[] { 20.0, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000 })
+        var ticks = MaximumFrequency == 300 ? new[] { 20.0, 50, 100, 200, 300 }
+            : new[] { 20.0, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000 };
+        foreach (var f in ticks)
         {
             var px = X(f);
             dc.DrawLine(grid, new Point(px, rect.Top), new Point(px, rect.Bottom));
@@ -226,6 +244,8 @@ sealed class MeasurementChart : FrameworkElement
         }
         var positionPen = new Pen(new SolidColorBrush(Color.FromArgb(56, 255, 255, 255)), 0.8);
         foreach (var curve in positions) Draw(dc, curve, X, Y, positionPen);
+        Draw(dc, reference, X, Y, new Pen(Brushes.Orange, 1));
+        Draw(dc, secondaryReference, X, Y, new Pen(Brushes.SkyBlue, 1));
         Draw(dc, measurement, X, Y, new Pen(Brushes.Gray, 1.2));
         Draw(dc, target, X, Y, new Pen(new SolidColorBrush(Color.FromArgb(204, 255, 255, 255)), 1.2) { DashStyle = new DashStyle([3.5, 2.5], 0) });
         Draw(dc, predicted, X, Y, new Pen(Theme.Accent, 1.8) { LineJoin = PenLineJoin.Round });

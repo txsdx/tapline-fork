@@ -49,10 +49,14 @@ sealed class RoomAudio(AppModel model)
         public Guid Id { get; } = Guid.NewGuid();
         public DateTime Date { get; } = DateTime.Now;
         public required RoomSpeakers Speakers { get; init; }
+        public string? OutputId { get; init; }
         /// Both speakers (for a stereo run: the power average of the two).
         public required FrequencyResponse Response { get; init; }
         public FrequencyResponse? Left { get; init; }
         public FrequencyResponse? Right { get; init; }
+        public RoomImpulse? Impulse { get; init; }
+        public RoomImpulse? LeftImpulse { get; init; }
+        public RoomImpulse? RightImpulse { get; init; }
         /// Right arrival minus left arrival, seconds (stereo runs).
         public double? ArrivalDifference { get; init; }
         public bool? OppositePolarity { get; init; }
@@ -445,9 +449,9 @@ sealed class RoomAudio(AppModel model)
 
     // MARK: - Measurement
 
-    public async Task Measure(AudioDevice output, AudioDevice input, int channel, RoomSpeakers speakers)
+    public async Task<Measurement?> Measure(AudioDevice output, AudioDevice input, int channel, RoomSpeakers speakers, bool keep = true)
     {
-        if (IsBusy) return;
+        if (IsBusy) return null;
         LastMessage = null;
         MicrophoneBlocked = false;
         measuringSpeakers = speakers;
@@ -456,12 +460,16 @@ sealed class RoomAudio(AppModel model)
         Changed?.Invoke();
         try
         {
-            if (speakers == RoomSpeakers.Stereo) await MeasureStereo(output, input, channel);
-            else await MeasureSingle(output, input, channel, speakers);
+            var measurement = speakers == RoomSpeakers.Stereo
+                ? await MeasureStereo(output, input, channel)
+                : await MeasureSingle(output, input, channel, speakers);
+            if (keep && measurement != null) Add(measurement);
+            return measurement;
         }
         catch (Exception e)
         {
             Report(e);
+            return null;
         }
         finally
         {
@@ -471,7 +479,7 @@ sealed class RoomAudio(AppModel model)
         }
     }
 
-    private async Task MeasureSingle(AudioDevice output, AudioDevice input, int channel, RoomSpeakers speakers)
+    private async Task<Measurement?> MeasureSingle(AudioDevice output, AudioDevice input, int channel, RoomSpeakers speakers)
     {
         var (recording, inputRate, outputRate) = await Record(output, input, channel, Tail, (rate, micRate, _) =>
         {
@@ -486,11 +494,12 @@ sealed class RoomAudio(AppModel model)
         Phase = RoomPhase.Analyzing;
         Changed?.Invoke();
         var calibration = Calibration;
-        var (response, peakDb, snrDb) = await Task.Run(() =>
+        var (response, impulse, peakDb, snrDb) = await Task.Run(() =>
         {
             // The same sweep range as the one played, at the microphone's rate.
             var reference = new SineSweep(inputRate, SweepSeconds, endFrequency: SineSweep.EndFrequencyFor(outputRate, inputRate));
             var ir = reference.ImpulseResponse(recording);
+            var impulse = RoomImpulse.Segment(ir, inputRate, (int)(PreRoll * inputRate) + reference.Signal.Length - 1);
             var fr = RoomResponse.FromImpulse(ir, inputRate);
             if (calibration != null && fr != null) fr = RoomResponse.ApplyCalibration(fr, calibration);
             float peak = 0;
@@ -498,20 +507,24 @@ sealed class RoomAudio(AppModel model)
             var noise = Rms(recording, 0, Math.Max(1, (int)(PreRoll * 0.8 * inputRate)));
             var sweepPart = Rms(recording, (int)(PreRoll * inputRate), (int)(SweepSeconds * inputRate));
             var snr = 20 * Math.Log10(Math.Max(sweepPart, 1e-9) / Math.Max(noise, 1e-9));
-            return (fr, 20 * Math.Log10(Math.Max(peak, 1e-9)), snr);
+            return (fr, impulse, 20 * Math.Log10(Math.Max(peak, 1e-9)), snr);
         });
 
         if (response == null)
         {
             LastMessage = L.T("The measurement failed. Check that the microphone hears the speakers.");
-            return;
+            return null;
         }
-        Add(new Measurement { Speakers = speakers, Response = response, PeakDb = peakDb, SnrDb = snrDb, Position = NextPosition });
         LastMessage = ResultMessage(peakDb, snrDb);
+        return new Measurement
+        {
+            Speakers = speakers, OutputId = output.Id, Response = response, Impulse = impulse,
+            PeakDb = peakDb, SnrDb = snrDb, Position = NextPosition,
+        };
     }
 
     /// One recording: a sweep per speaker, then left / right / left timing chirps.
-    private async Task MeasureStereo(AudioDevice output, AudioDevice input, int channel)
+    private async Task<Measurement?> MeasureStereo(AudioDevice output, AudioDevice input, int channel)
     {
         const double sweepSeconds = SweepSeconds;
         var (recording, inputRate, outputRate) = await Record(output, input, channel, 0.4, (rate, micRate, _) =>
@@ -527,7 +540,7 @@ sealed class RoomAudio(AppModel model)
         if (analysis == null)
         {
             LastMessage = L.T("The measurement failed. Check that the microphone hears the speakers.");
-            return;
+            return null;
         }
         var left = analysis.Left;
         var right = analysis.Right;
@@ -536,21 +549,24 @@ sealed class RoomAudio(AppModel model)
             left = RoomResponse.ApplyCalibration(left, calibration);
             right = RoomResponse.ApplyCalibration(right, calibration);
         }
-        if (RoomResponse.Average([left, right]) is not { } both) return;
+        if (RoomResponse.Average([left, right]) is not { } both) return null;
         var snr = Math.Min(analysis.SnrLeftDb, analysis.SnrRightDb);
-        Add(new Measurement
+        LastMessage = ResultMessage(analysis.PeakDb, snr);
+        return new Measurement
         {
             Speakers = RoomSpeakers.Stereo,
+            OutputId = output.Id,
             Response = both,
             Left = left,
             Right = right,
+            LeftImpulse = analysis.LeftImpulse,
+            RightImpulse = analysis.RightImpulse,
             ArrivalDifference = analysis.ArrivalDifference,
             OppositePolarity = analysis.OppositePolarity,
             PeakDb = analysis.PeakDb,
             SnrDb = snr,
             Position = NextPosition,
-        });
-        LastMessage = ResultMessage(analysis.PeakDb, snr);
+        };
     }
 
     // MARK: - Multichannel
@@ -705,7 +721,7 @@ sealed class RoomAudio(AppModel model)
                                                                                         SignalMaker signals, CancellationToken cancel = default)
     {
         (float[] Recording, double InputRate, double OutputRate) result = (Array.Empty<float>(), 0, 0);
-        await model.BypassWhile(output, async () => result = await Run(output, input, channel, extraSeconds, signals, cancel));
+        await model.BypassWhile(output, async () => result = await Run(output, input, channel, extraSeconds, signals, cancel), cancel);
         return result;
     }
 

@@ -35,9 +35,11 @@ sealed class SettingsPage : PageBase
                 () => Model.Settings.FilterPhase, Model.SetFilterPhase),
             device,
             Ui.Caption(L.T("Minimum phase plays without latency. Like an analog EQ, each band shifts the phase a little around its frequency.")),
-            Scope.Text(() => L.F("Linear phase plays the same curve without any phase shift, but %lld ms late: video may lose lip sync. The room correction's timing is unchanged, as linear phase only removes the EQ's own phase shift, and room measurements are not delayed.", Model.LinearPhaseLatencyMs),
-                11.5, null, Theme.Secondary, wrap: true),
-            Ui.Caption(L.T("Equalizer APO starts its convolution afresh whenever its configuration changes, so in linear phase the sound pauses for that long after each change. Tapline writes a new curve once you stop adjusting it.")),
+            Scope.Bind(Ui.VStack(5,
+                Scope.Text(() => L.F("Linear phase plays the same curve without any phase shift, but %lld ms late: video may lose lip sync. The room correction's timing is unchanged, as linear phase only removes the EQ's own phase shift, and room measurements are not delayed.", Model.LinearPhaseLatencyMs),
+                    11.5, null, Theme.Secondary, wrap: true),
+                Ui.Caption(L.T("Equalizer APO starts its convolution afresh whenever its configuration changes, so in linear phase the sound pauses for that long after each change. Tapline writes a new curve once you stop adjusting it."))),
+                details => details.Visibility = Model.Settings.FilterPhase == FilterPhase.Linear ? Visibility.Visible : Visibility.Collapsed),
             firProblem);
 
         var conflicts = Scope.Text(() => Model.ShortcutConflicts.Count == 0 ? "" : L.F("Already used by another app: %@", string.Join(", ", Model.ShortcutConflicts)), 12, null, Theme.Warning, wrap: true);
@@ -59,10 +61,10 @@ sealed class SettingsPage : PageBase
 
         var reset = Ui.Card(L.T("Reset"), null, Glyphs.Refresh,
             Ui.HStack(12, Ui.Text(L.T("Remove all device EQs and presets.")).Filling(),
-                Ui.Button(L.T("Reset Everything…"), () =>
+                Scope.Bind(Ui.Button(L.T("Reset Everything…"), () =>
                 {
                     if (Ui.Confirm(L.T("Reset everything?"), L.T("This cannot be undone."), L.T("Reset"))) Model.ResetEverything();
-                })));
+                }), button => button.IsEnabled = !Model.PresetFolder.Busy)));
 
         var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0] ?? "?";
         var links = Ui.HStack(16,
@@ -78,7 +80,37 @@ sealed class SettingsPage : PageBase
             Ui.Caption(L.T("Audio processing by Equalizer APO by Jonas Thedering (GPL).")),
             links);
 
-        Content = Ui.Page(Ui.VStack(16, general, bypass, phase, shortcuts, analyzer, reset, about), 760);
+        Content = Ui.Page(Ui.VStack(16, general, bypass, phase, shortcuts, analyzer, PresetsFolderCard(), reset, about), 760);
     }
 
+    private FrameworkElement PresetsFolderCard()
+    {
+        var folder = Model.PresetFolder;
+        void PickFolder()
+        {
+            var dialog = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = L.T("Choose a folder for Tapline presets"),
+                InitialDirectory = folder.PathName ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            };
+            if (dialog.ShowDialog(Window.GetWindow(this)) == true) folder.Set(dialog.FolderName, true);
+            Scope.Refresh();
+        }
+        var enabled = Scope.Check(L.T("Keep presets in a folder"), () => folder.Enabled, on =>
+        {
+            if (on && folder.PathName == null) PickFolder();
+            else folder.Set(folder.PathName, on);
+            Scope.Refresh();
+        });
+        Scope.Bind(enabled, control => control.IsEnabled = !folder.Busy);
+        var choose = Scope.Bind(Ui.Button(L.T("Choose Folder…"), PickFolder, Glyphs.Library), control => control.IsEnabled = !folder.Busy);
+        var sync = Scope.Bind(Ui.Button(L.T("Sync Now"), () => _ = folder.Sync(), Glyphs.Refresh),
+            control => control.IsEnabled = folder.Enabled && !folder.Busy);
+        return Ui.Card(L.T("Presets Folder"),
+            L.T("Sync your presets through a folder shared by OneDrive, Dropbox or another file sync service."),
+            Glyphs.Library, enabled, Scope.Text(() => folder.PathName ?? "", 12, null, Theme.Secondary, wrap: true),
+            Ui.HStack(8, choose, sync),
+            Scope.Text(() => folder.Busy ? L.T("Syncing…") : folder.Status ?? "", 12, null, Theme.Secondary, wrap: true),
+            Ui.Caption(L.T("Turning sync off keeps your files and local presets. Removed or replaced files go to .tapline-removed.")));
+    }
 }

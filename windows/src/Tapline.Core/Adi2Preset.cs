@@ -72,6 +72,8 @@ public static class Adi2Preset
         o.MaxBoostDb = Math.Min(o.MaxBoostDb, GainMax);
         o.MaxCutDb = Math.Min(o.MaxCutDb, -GainMin);
         o.MaxQ = Math.Min(o.MaxQ, 9.9);
+        o.ShelfSlots = (new EqFitter.Slot(BassRange, ShelfQRange, 1),
+                        new EqFitter.Slot(TrebleRange, ShelfQRange, 100));
         return o;
     }
 

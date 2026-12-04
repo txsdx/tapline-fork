@@ -116,6 +116,8 @@ public record struct ToneSettings
     private static readonly Guid[] Ids = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
 }
 
+public enum LoudnessLevelSource { Automatic, Manual }
+
 public record struct EffectsSettings
 {
     /// <summary>Limits the realtime kernel clamps to.</summary>
@@ -141,6 +143,10 @@ public record struct EffectsSettings
     public double LimiterCeilingDb { get; set; } = -0.3;
     [JsonPropertyName("outputGainDB")]
     public double OutputGainDb { get; set; } = 0;
+    public bool LoudnessEnabled { get; set; }
+    public double LoudnessReferencePhon { get; set; } = 80;
+    public LoudnessLevelSource LoudnessLevelSource { get; set; }
+    public double LoudnessManualPhon { get; set; } = 60;
 
     [JsonConstructor]
     public EffectsSettings() { }

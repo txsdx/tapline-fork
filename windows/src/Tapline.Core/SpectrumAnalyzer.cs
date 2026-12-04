@@ -57,10 +57,16 @@ public sealed class SpectrumAnalyzer
         for (int i = 0; i < n; i++)
         {
             double f = _displayFrequencies[i];
+            if (f >= sampleRate / 2)
+            {
+                _binRanges[i] = (-1, -1, 0);
+                _smoothed[i] = -120f;
+                continue;
+            }
             // Each display point covers the band halfway to its neighbours.
             double fLo = i == 0 ? f : Math.Sqrt(f * _displayFrequencies[i - 1]);
             double fHi = i == n - 1 ? f : Math.Sqrt(f * _displayFrequencies[i + 1]);
-            int lo = Math.Max(1, (int)Math.Floor(fLo / binHz));
+            int lo = Math.Clamp((int)Math.Floor(fLo / binHz), 1, FftSize / 2 - 1);
             int hi = Math.Min(FftSize / 2 - 1, Math.Max(lo, (int)Math.Ceiling(fHi / binHz)));
             _binRanges[i] = (lo, hi, (float)(f / binHz - Math.Floor(f / binHz)));
         }
@@ -70,6 +76,8 @@ public sealed class SpectrumAnalyzer
     /// <summary><paramref name="samples"/> must contain at least <see cref="FftSize"/> values; the newest are used.</summary>
     public float[] Process(ReadOnlySpan<float> samples, double sampleRate)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
+        if (!double.IsFinite(sampleRate)) throw new ArgumentOutOfRangeException(nameof(sampleRate));
         Prepare(sampleRate);
         if (samples.Length < FftSize) throw new ArgumentException($"At least {FftSize} samples are needed.", nameof(samples));
         int n = FftSize;
@@ -84,6 +92,11 @@ public sealed class SpectrumAnalyzer
         for (int i = 0; i < _binRanges.Length; i++)
         {
             var r = _binRanges[i];
+            if (r.Lo < 0)
+            {
+                output[i] = float.NegativeInfinity;
+                continue;
+            }
             float peak = 0;
             if (r.Hi > r.Lo)
             {
