@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0
+
 Ports the Windows-compatible changes from Tapline for macOS 0.6.1–0.8.0 to Equalizer APO and WASAPI.
 
 - **Loudness Compensation** in Effects follows Windows endpoint attenuation while Tapline is running. Set the listening level manually for a DAC or amplifier with its own volume control. Equalizer APO applies the shelves and a matching preamp reduction. On surround outputs the LFE channel is left out.
